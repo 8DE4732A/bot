@@ -1,6 +1,11 @@
-import { DEFAULT_IMAGE_LIMITS, type ImageProcessor } from "@earendil-works/pi-durable/tools";
+import {
+  DEFAULT_IMAGE_LIMITS,
+  type ImageProcessor,
+} from "@earendil-works/pi-durable/tools";
 import { logger } from "../../utils/logger.ts";
 import { readPhotonWasm } from "./photon-wasm.ts";
+
+const INLINE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
 /**
  * Photon 图片处理器的懒加载单例（1.6.0 `images/fit` 的 `ImageProcessor`）。
@@ -29,6 +34,27 @@ let pending: Promise<ImageProcessor | undefined> | undefined;
 export function getImageProcessor(): Promise<ImageProcessor | undefined> {
   pending ??= load();
   return pending;
+}
+
+/**
+ * 惰性 `ImageProcessor` 包装器，供 `createCodingTools({ images })` 与
+ * `createFitImagesExtension()` 使用：
+ * - 纯文本会话永不触发 Photon WASM 加载；
+ * - 首次遇到图片时再解析单例；若运行环境无法加载 Photon，则对已在字节上限内的
+ *   内联格式图片原样透传（不误丢合法图片），仅对超限或不支持格式返回 undefined。
+ */
+export function createLazyImageProcessor(): ImageProcessor {
+  return {
+    async prepare(bytes, mimeType, limits) {
+      const processor = await getImageProcessor();
+      if (processor) return processor.prepare(bytes, mimeType, limits);
+      const b64Len = Math.ceil(bytes.byteLength / 3) * 4;
+      if (INLINE_IMAGE_TYPES.has(mimeType) && b64Len <= limits.maxBytes) {
+        return { data: Buffer.from(bytes).toString("base64"), mimeType };
+      }
+      return undefined;
+    },
+  };
 }
 
 async function load(): Promise<ImageProcessor | undefined> {

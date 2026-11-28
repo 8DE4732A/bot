@@ -1,13 +1,13 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { safeFetch } from "../../utils/net-guard.ts";
 
 const fetchUrlTool = defineTool({
   name: "fetch_url",
   description: "Fetch web content from a given URL via HTTP/HTTPS request.",
-  parameters: Type.Object({
-    url: Type.String({ description: "The full URL to fetch" }),
-    maxBytes: Type.Optional(Type.Number({ description: "Maximum bytes to return (default 32KB)" })),
+  parameters: obj({
+    url: str({ description: "The full URL to fetch" }),
+    maxBytes: opt(num({ description: "Maximum bytes to return (default 32KB)" })),
   }),
   async execute(args, api) {
     try {
@@ -57,8 +57,8 @@ const fetchUrlTool = defineTool({
 const searchWebTool = defineTool({
   name: "search_web",
   description: "Search the web using DuckDuckGo Instant Answer API.",
-  parameters: Type.Object({
-    query: Type.String({ description: "The search query" }),
+  parameters: obj({
+    query: str({ description: "The search query" }),
   }),
   async execute(args) {
     try {

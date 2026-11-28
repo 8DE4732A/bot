@@ -1,11 +1,11 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 
 const getDesignSystemGuidelinesTool = defineTool({
   name: "get_frontend_design_guidelines",
   description: "Get modern frontend design principles, color token conventions, typography guidelines, and UI anti-patterns to avoid generic templated looks.",
-  parameters: Type.Object({
-    category: Type.Optional(Type.String({ description: "Category to get: 'all' | 'typography' | 'colors' | 'layout' | 'anti-patterns'" })),
+  parameters: obj({
+    category: opt(str({ description: "Category to get: 'all' | 'typography' | 'colors' | 'layout' | 'anti-patterns'" })),
   }),
   async execute(args) {
     const guidelines = {

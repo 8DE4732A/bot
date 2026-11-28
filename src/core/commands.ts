@@ -339,6 +339,30 @@ function registerBuiltinCommands(): void {
   });
 
   commandRouter.register({
+    name: "continue",
+    aliases: ["cont"],
+    description: "从上次中断、失败或达到轮数上限的断点继续生成",
+    category: "Session",
+    visibility: "all",
+    busyPolicy: "reject",
+    handler: async (ctx) => {
+      try {
+        const reply = await AgentManager.getInstance().continueSession(ctx.agentId, ctx.sessionId);
+        return { ok: true, content: reply, data: { continued: true } };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes("nothing_to_answer")) {
+          return {
+            ok: false,
+            content: "当前会话没有可继续的未完成上下文（上一轮已正常结束）。",
+          };
+        }
+        throw err;
+      }
+    },
+  });
+
+  commandRouter.register({
     name: "cancel",
     description: "中断当前正在进行的生成",
     category: "Session",

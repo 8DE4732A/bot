@@ -7,6 +7,7 @@ import { DatabaseStore } from "../src/config/database-store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { AgentManager, type ChatChunk } from "../src/core/agent-manager.ts";
+import { commandRouter } from "../src/core/commands.ts";
 import { DEFAULT_CONTEXT_POLICY, deriveKeepRecentTokens } from "../src/core/context-policy.ts";
 import {
   MAX_OUTBOUND_MEDIA,
@@ -46,9 +47,61 @@ function startMock() {
         const encoder = new TextEncoder();
         const parts = ["hello ", "from ", "mock"];
         // 只有流式用例需要跨过 progress.partialIntervalMs；其他 chat 调用不等
-        const slowStream = JSON.stringify(request.messages ?? "").includes("stream please");
+        const messages = Array.isArray(request.messages) ? request.messages : [];
+        const slowStream = JSON.stringify(messages).includes("stream please");
+        const needsToolCall =
+          JSON.stringify(messages).includes("trigger continue tool") &&
+          !messages.some((m: any) => m.role === "tool");
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
+            if (needsToolCall) {
+              controller.enqueue(
+                encoder.encode(
+                  sseChunk({
+                    id: "mock-tool-1",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: "deepseek-chat",
+                    choices: [
+                      {
+                        index: 0,
+                        delta: {
+                          role: "assistant",
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "call_cont_1",
+                              type: "function",
+                              function: { name: "get_current_time", arguments: "{}" },
+                            },
+                          ],
+                        },
+                        finish_reason: null,
+                      },
+                    ],
+                  }),
+                ),
+              );
+              controller.enqueue(
+                encoder.encode(
+                  sseChunk({
+                    id: "mock-tool-1",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: "deepseek-chat",
+                    choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+                    usage: {
+                      prompt_tokens: promptTokens,
+                      completion_tokens: 6,
+                      total_tokens: promptTokens + 6,
+                    },
+                  }),
+                ),
+              );
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+              return;
+            }
             for (let index = 0; index < parts.length; index++) {
               const content = parts[index]!;
               controller.enqueue(
@@ -417,5 +470,93 @@ describe("AgentManager chat observability", () => {
 
     expect(await readKeepRecent()).toBe(deriveKeepRecentTokens(tightened, 1_000_000, "normal"));
     expect(await readKeepRecent()).toBe(8_192);
+  });
+
+  test("1.7.0：fit-images 常驻扩展接入会话", async () => {
+    ensureMockProvider();
+    const store = new DatabaseStore();
+    const agent = store.getAgent("agent-default")!;
+    store.saveAgent({ ...agent, model: { ...agent.model, provider: "mock", modelId: "deepseek-chat" } });
+    AgentManager.getInstance().reloadModels();
+
+    const sessionId = "terminal-main:fit-images-ext";
+    await AgentManager.getInstance().chat("agent-default", sessionId, "hello");
+    const session = store.getSession("channel_session", `agent-default:${sessionId}`);
+    const harness = AgentManager.getInstance().getHarness()!;
+    const conv = await harness.conversation(Number(session!.conversationId) as never, BACKGROUND_CONTEXT);
+    const configured = await conv!.agent(BACKGROUND_CONTEXT);
+    expect(configured.extensions.some((ext) => ext.name === "fit-images")).toBe(true);
+  });
+
+  test("1.7.0：/continue 在已结束会话上收敛为中文提示", async () => {
+    ensureMockProvider();
+    const store = new DatabaseStore();
+    const agent = store.getAgent("agent-default")!;
+    store.saveAgent({ ...agent, model: { ...agent.model, provider: "mock", modelId: "deepseek-chat" } });
+    AgentManager.getInstance().reloadModels();
+
+    const sessionId = "terminal-main:continue-finished";
+    await AgentManager.getInstance().chat("agent-default", sessionId, "hello");
+
+    const parsed = commandRouter.parse("/continue");
+    expect(parsed.kind).toBe("command");
+    if (parsed.kind !== "command") return;
+    const res = await commandRouter.execute(parsed.def, {
+      agentId: "agent-default",
+      sessionId,
+      channel: "terminal",
+      args: [],
+      rest: "",
+      reply: async () => {},
+    });
+    expect(res.ok).toBe(false);
+    expect(res.content).toContain("没有可继续的未完成上下文");
+  });
+
+  test("1.7.0：turn_limit 中断后通过 /continue 断点续跑且不重复插入用户消息", async () => {
+    ensureMockProvider();
+    const store = new DatabaseStore();
+    const agent = store.getAgent("agent-default")!;
+    store.saveAgent({
+      ...agent,
+      model: { ...agent.model, provider: "mock", modelId: "deepseek-chat" },
+      skills: ["datetime"],
+    });
+    AgentManager.getInstance().reloadModels();
+
+    const sessionId = "terminal-main:continue-turn-limit";
+    store.setConfig("agent_max_turns", "1");
+    let caught = "";
+    try {
+      await AgentManager.getInstance().chat("agent-default", sessionId, "trigger continue tool");
+    } catch (err) {
+      caught = String(err);
+    } finally {
+      store.setConfig("agent_max_turns", "0");
+    }
+    expect(caught).toContain("turn_limit");
+
+    const parsed = commandRouter.parse("/continue");
+    expect(parsed.kind).toBe("command");
+    if (parsed.kind !== "command") return;
+    const res = await commandRouter.execute(parsed.def, {
+      agentId: "agent-default",
+      sessionId,
+      channel: "terminal",
+      args: [],
+      rest: "",
+      reply: async () => {},
+    });
+    expect(res.ok).toBe(true);
+    expect(res.content).toBe("hello from mock");
+    expect((res.data as { continued?: boolean } | undefined)?.continued).toBe(true);
+
+    // 确认续跑只提交 continue submission，不会追加第二条 user 消息
+    const session = store.getSession("channel_session", `agent-default:${sessionId}`);
+    const harness = AgentManager.getInstance().getHarness()!;
+    const conv = await harness.conversation(Number(session!.conversationId) as never, BACKGROUND_CONTEXT);
+    const view = await conv.context(BACKGROUND_CONTEXT);
+    const userMsgs = view.entries.flatMap((e) => (e.model ?? []).filter((m) => m.role === "user"));
+    expect(userMsgs.length).toBe(1);
   });
 });

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ScheduleType, ScheduledTaskDefinition } from "../config/database-store.ts";
 import { DatabaseStore } from "../config/database-store.ts";
 import { AgentManager } from "../core/agent-manager.ts";
@@ -27,14 +27,14 @@ function resolveAgentId(api: ToolExecutionApi): string {
 }
 
 const SCHEDULE_DESC = {
-  runAt: Type.Optional(
-    Type.String({ description: 'For scheduleType "once": trigger time as ISO 8601 (e.g. "2026-10-05T09:00:00" local time or with Z)' }),
+  runAt: opt(
+    str({ description: 'For scheduleType "once": trigger time as ISO 8601 (e.g. "2026-10-05T09:00:00" local time or with Z)' }),
   ),
-  intervalSeconds: Type.Optional(
-    Type.Number({ description: `For scheduleType "every": repeat interval in seconds (minimum ${MIN_INTERVAL_SECONDS})` }),
+  intervalSeconds: opt(
+    num({ description: `For scheduleType "every": repeat interval in seconds (minimum ${MIN_INTERVAL_SECONDS})` }),
   ),
-  cronExpr: Type.Optional(
-    Type.String({ description: 'For scheduleType "cron": standard 5-field cron expression in local time (e.g. "0 9 * * *" = daily 09:00)' }),
+  cronExpr: opt(
+    str({ description: 'For scheduleType "cron": standard 5-field cron expression in local time (e.g. "0 9 * * *" = daily 09:00)' }),
   ),
 };
 
@@ -123,16 +123,16 @@ const createTaskTool = defineTool({
   name: "schedule_create",
   description:
     "Create a scheduled task. When it triggers, your agent receives the prompt in a dedicated task session (recurring triggers reuse the same session); the result is pushed back to the channel where the task was created. Returns the created task.",
-  parameters: Type.Object({
-    name: Type.String({ description: "Short human-readable task name" }),
-    prompt: Type.String({ description: "Message sent to the agent on every trigger (self-contained instructions)" }),
-    scheduleType: Type.Union([Type.Literal("once"), Type.Literal("every"), Type.Literal("cron")], {
+  parameters: obj({
+    name: str({ description: "Short human-readable task name" }),
+    prompt: str({ description: "Message sent to the agent on every trigger (self-contained instructions)" }),
+    scheduleType: oneOf(["once", "every", "cron"] as const, {
       description: '"once" = one-off at runAt; "every" = fixed interval; "cron" = cron expression',
     }),
     ...SCHEDULE_DESC,
-    enabled: Type.Optional(Type.Boolean({ description: "Default true; false creates the task paused" })),
-    notifyEnabled: Type.Optional(
-      Type.Boolean({ description: "Default true; push each run's result to the channel where this task was created" }),
+    enabled: opt(bool({ description: "Default true; false creates the task paused" })),
+    notifyEnabled: opt(
+      bool({ description: "Default true; push each run's result to the channel where this task was created" }),
     ),
   }),
   async execute(args, api) {
@@ -192,7 +192,7 @@ const createTaskTool = defineTool({
 const listTasksTool = defineTool({
   name: "schedule_list",
   description: "List your agent's scheduled tasks (including deleted=false only).",
-  parameters: Type.Object({}),
+  parameters: obj({}),
   async execute(_args, api) {
     const agentId = resolveAgentId(api);
     const tasks = new DatabaseStore().listScheduledTasks(agentId);
@@ -204,14 +204,14 @@ const updateTaskTool = defineTool({
   name: "schedule_update",
   description:
     "Update one of your scheduled tasks (only fields provided change). Changing the schedule recomputes the next run time from now.",
-  parameters: Type.Object({
-    taskId: Type.String({ description: "Task id from schedule_create / schedule_list" }),
-    name: Type.Optional(Type.String()),
-    prompt: Type.Optional(Type.String()),
-    scheduleType: Type.Optional(Type.Union([Type.Literal("once"), Type.Literal("every"), Type.Literal("cron")])),
+  parameters: obj({
+    taskId: str({ description: "Task id from schedule_create / schedule_list" }),
+    name: opt(str()),
+    prompt: opt(str()),
+    scheduleType: opt(oneOf(["once", "every", "cron"] as const)),
     ...SCHEDULE_DESC,
-    enabled: Type.Optional(Type.Boolean({ description: "Pause (false) or resume (true) the task" })),
-    notifyEnabled: Type.Optional(Type.Boolean({ description: "Enable/disable pushing run results to the origin channel" })),
+    enabled: opt(bool({ description: "Pause (false) or resume (true) the task" })),
+    notifyEnabled: opt(bool({ description: "Enable/disable pushing run results to the origin channel" })),
   }),
   async execute(args, api) {
     const agentId = resolveAgentId(api);
@@ -279,8 +279,8 @@ const updateTaskTool = defineTool({
 const deleteTaskTool = defineTool({
   name: "schedule_delete",
   description: "Delete one of your scheduled tasks (soft delete: the task stops triggering, the record is kept).",
-  parameters: Type.Object({
-    taskId: Type.String({ description: "Task id from schedule_create / schedule_list" }),
+  parameters: obj({
+    taskId: str({ description: "Task id from schedule_create / schedule_list" }),
   }),
   async execute(args, api) {
     const agentId = resolveAgentId(api);

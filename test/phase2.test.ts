@@ -412,6 +412,49 @@ describe("二期: MCP 桥接", () => {
     store.deleteMcpServer("osc-test");
     await client.close();
   });
+
+  test("1.7.0：MCP 工具保留原生 image block（含纯图片返回）并透传 JSON Schema", async () => {
+    const bridge = McpBridge.getInstance();
+    const client = await connectEchoClient();
+    const server = { ...ECHO_SERVER, id: "img-mem" };
+    (bridge as any).clients.set((bridge as any).keyFor(server), client);
+    const schema = {
+      type: "object",
+      properties: { mode: { type: "string", enum: ["both", "image-only"] } },
+      required: ["mode"],
+    };
+    (client as any).listTools = async () => ({
+      tools: [{ name: "render", description: "render image", inputSchema: schema }],
+    });
+    (client as any).callTool = async (params: any) => {
+      if (params.arguments?.mode === "image-only") {
+        return { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] };
+      }
+      return {
+        content: [
+          { type: "text", text: "caption" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+        ],
+      };
+    };
+
+    const { extension } = await bridge.buildServerExtension(server);
+    const renderTool = extension.tools!.find((t) => t.name === "mcp__img-mem__render")!;
+    expect(renderTool.parameters).toEqual(schema);
+
+    const mixed: any = await renderTool.execute({ mode: "both" }, {} as any, undefined as any);
+    expect(mixed.output).toEqual([
+      { type: "text", text: "caption" },
+      { type: "image", data: "QUJD", mimeType: "image/png" },
+    ]);
+
+    const imgOnly: any = await renderTool.execute({ mode: "image-only" }, {} as any, undefined as any);
+    expect(imgOnly.output).toEqual([{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+
+    const coding = SkillRegistry.getInstance().getSkill("coding-tools");
+    expect(coding?.extension.tools?.some((t) => t.name === "read")).toBe(true);
+    await client.close();
+  });
 });
 
 describe("二期: skills 目录的沙盒放行语义", () => {

@@ -23,8 +23,10 @@ import type {
   TaskInspection,
   UserInput,
 } from "@earendil-works/pi-durable";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createLazyImageProcessor } from "../channels/runtime/image-processor.ts";
 import {
   DatabaseStore,
   INTERNAL_MAPPING_CHANNEL,
@@ -85,7 +87,8 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
  * `configure({ extensions })` 的名单——漏加即整段 section 不渲染（实测：
  * channel-context 只 install 未选中，模型从未被告知如何发文件）。
  */
-const BASE_EXTENSIONS = [SkillsCatalog, WorkspaceContext, ChannelContext, MessageContextHint];
+const FitImagesExtension = createFitImagesExtension(createLazyImageProcessor());
+const BASE_EXTENSIONS = [SkillsCatalog, WorkspaceContext, ChannelContext, MessageContextHint, FitImagesExtension];
 
 /** 一轮对话的可观测统计 (对齐 pi coding-agent footer 语义) */
 export interface TurnUsage {
@@ -196,6 +199,8 @@ export interface ChatOptions {
   messageTime?: number;
   /** 额外事实上下文（如未来位置），逐行并入 `<context>` 块。 */
   messageContextFacts?: Record<string, string>;
+  /** 1.5.0 continue submission：不新增用户消息，从当前断点继续生成。 */
+  continueMode?: boolean;
 }
 
 /** 估算本轮新输入：文本按框架估算，图片按固定开销近似（用于前置压缩判定）。 */
@@ -949,6 +954,11 @@ export class AgentManager {
     return conv;
   }
 
+  /** 按 provider/modelId 查找当前已加载模型定义（供 imageLimits 等复用）。 */
+  public getModel(provider: string, modelId: string) {
+    return this.models?.getModel(provider, modelId);
+  }
+
   /** 当前模型目录里的上下文窗口（未知为 0）；配置指纹与压缩设置共用同一来源。 */
   private modelContextWindow(provider: string, modelId: string): number {
     return this.models?.getModel(provider, modelId)?.contextWindow ?? 0;
@@ -1335,6 +1345,15 @@ export class AgentManager {
   }
 
 
+  /** 1.5.0 continue submission：在 turn_limit / model_error / interrupted 后继续当前会话。 */
+  public async continueSession(
+    agentId: string,
+    sessionId: string,
+    onChunk?: (chunk: ChatChunk) => void,
+  ): Promise<string> {
+    return this.chat(agentId, sessionId, "", onChunk, { continueMode: true });
+  }
+
   public async chat(
     agentId: string,
     sessionId: string,
@@ -1584,31 +1603,33 @@ export class AgentManager {
       ? this.modelContextWindow(agentForModel.model.provider, agentForModel.model.modelId)
       : 0;
 
-    // 七期：前置压缩（普通/定时各一套阈值；失败 fail-open，取消则不提交）
+    // 七期：前置压缩（普通/定时各一套阈值；失败 fail-open，取消则不提交；continue 模式不触发前置压缩）
     let preCompaction: CompactionOutcome | null = null;
-    try {
-      preCompaction = await maybeCompactBeforeTurn({
-        harness: this.harness!,
-        conversation: conv,
-        conversationId: String(conv.id),
-        agentId,
-        sessionId,
-        policy: this.contextPolicy,
-        profile: sessionKind === "scheduled" ? "scheduled" : "normal",
-        trigger: "pre_turn",
-        contextWindow,
-        incomingTokens: estimateIncomingInput(modelContent),
-        instructions:
-          sessionKind === "scheduled"
-            ? "保留任务目标、已完成步骤、当前状态、待办与关键约束"
-            : undefined,
-        signal: activeChat?.controller.signal,
-        telemetry,
-        store: this.store,
-      });
-    } catch (err) {
-      if (activeChat?.controller.signal.aborted) throw new Error("Chat cancelled");
-      logger.warn("AgentManager", `Pre-turn compaction failed (fail-open): ${err}`);
+    if (!options?.continueMode) {
+      try {
+        preCompaction = await maybeCompactBeforeTurn({
+          harness: this.harness!,
+          conversation: conv,
+          conversationId: String(conv.id),
+          agentId,
+          sessionId,
+          policy: this.contextPolicy,
+          profile: sessionKind === "scheduled" ? "scheduled" : "normal",
+          trigger: "pre_turn",
+          contextWindow,
+          incomingTokens: estimateIncomingInput(modelContent),
+          instructions:
+            sessionKind === "scheduled"
+              ? "保留任务目标、已完成步骤、当前状态、待办与关键约束"
+              : undefined,
+          signal: activeChat?.controller.signal,
+          telemetry,
+          store: this.store,
+        });
+      } catch (err) {
+        if (activeChat?.controller.signal.aborted) throw new Error("Chat cancelled");
+        logger.warn("AgentManager", `Pre-turn compaction failed (fail-open): ${err}`);
+      }
     }
     if (preCompaction) {
       EventBus.getInstance().publish({
@@ -1921,10 +1942,12 @@ export class AgentManager {
       if (activeChat?.controller.signal.aborted) {
         throw new Error("Chat cancelled");
       }
-      const submission = await conv.submit(
-        { type: "input", content: modelContent, requestId: options?.requestId },
-        context,
-      );
+      const submission = options?.continueMode
+        ? await conv.submit({ type: "continue" }, context)
+        : await conv.submit(
+            { type: "input", content: modelContent, requestId: options?.requestId },
+            context,
+          );
       if (activeChat) {
         activeChat.submissionId = String(submission.id);
         if (activeChat.controller.signal.aborted) {
@@ -1944,7 +1967,7 @@ export class AgentManager {
       observation = undefined;
       await waitObserverDrain();
 
-      if (settled.status === "done" && settled.type === "input") {
+      if (settled.status === "done" && (settled.type === "input" || settled.type === "continue")) {
         const answer = await conv.commit(
           (tx) => tx.entry(AssistantEntry, settled.answer),
           context,

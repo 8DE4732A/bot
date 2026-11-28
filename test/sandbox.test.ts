@@ -1,5 +1,7 @@
-import { describe, expect, it } from "bun:test";
-import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, it } from "bun:test";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PathGuard } from "../src/sandbox/path-guard.ts";
 import { hardlinkBlocked } from "../src/sandbox/execution-env.ts";
 
@@ -99,7 +101,9 @@ describe("Sandbox PathGuard", () => {
 });
 
 describe("Sandbox PathGuard (hardened semantics)", () => {
-  const ws = "/tmp/test-bot-guard-" + Date.now();
+  const root = mkdtempSync(join(tmpdir(), "bot-guard-hardened-"));
+  const ws = join(root, "ws");
+  const guardSecret = join(root, "guard-secret.sqlite");
   const guard = new PathGuard(ws, {
     enabled: true,
     network: { allowedDomains: [], deniedDomains: [] },
@@ -108,10 +112,16 @@ describe("Sandbox PathGuard (hardened semantics)", () => {
       denyRead: ["~/.ssh", ".env*"],
       denyWrite: [".git"],
     },
-  }, [ws + "/../guard-secret.sqlite"]);
+  }, [guardSecret]);
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(guardSecret, "secret");
+
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
 
   it("blocks platform deny list regardless of agent config", () => {
-    const res = guard.checkCanRead(ws + "/../guard-secret.sqlite");
+    const res = guard.checkCanRead(guardSecret);
     expect(res.allowed).toBe(false);
     expect(res.reason).toContain("platform rule");
   });
@@ -126,36 +136,37 @@ describe("Sandbox PathGuard (hardened semantics)", () => {
   });
 
   it("collects inode fingerprints from glob and directory entries (hard link defense)", () => {
-    mkdirSync(ws, { recursive: true });
+    const secretFile = join(root, "secret.sqlite");
+    const guardLogs = join(root, "guard-logs");
+    writeFileSync(secretFile, "keys");
+    mkdirSync(guardLogs, { recursive: true });
+    writeFileSync(join(guardLogs, "bot.log"), "log");
+
     // 模拟生产清单形态: glob (bot.sqlite*) 与目录条目的文件都要进指纹集
     const guard2 = new PathGuard(ws, {
       enabled: true,
       network: { allowedDomains: [], deniedDomains: [] },
       filesystem: { allowWrite: [ws], denyRead: [], denyWrite: [] },
-    }, [ws + "/../secret.sqlite*", ws + "/../guard-logs"]);
-    writeFileSync(ws + "/../secret.sqlite", "keys");
-    mkdirSync(ws + "/../guard-logs", { recursive: true });
-    writeFileSync(ws + "/../guard-logs/bot.log", "log");
+    }, [join(root, "secret.sqlite*"), guardLogs]);
 
     // 硬链接 (同 inode 第二名字) 读必须被拒
-    linkSync(ws + "/../secret.sqlite", ws + "/leak-hard");
-    expect(guard2.checkCanRead(ws + "/leak-hard").allowed).toBe(false);
-    linkSync(ws + "/../guard-logs/bot.log", ws + "/leak-log");
-    expect(guard2.checkCanRead(ws + "/leak-log").allowed).toBe(false);
+    linkSync(secretFile, join(ws, "leak-hard"));
+    expect(guard2.checkCanRead(join(ws, "leak-hard")).allowed).toBe(false);
+    linkSync(join(guardLogs, "bot.log"), join(ws, "leak-log"));
+    expect(guard2.checkCanRead(join(ws, "leak-log")).allowed).toBe(false);
     // 非 protect 文件不受影响
-    expect(guard2.checkCanRead(ws + "/plain.txt").allowed).toBe(true);
+    expect(guard2.checkCanRead(join(ws, "plain.txt")).allowed).toBe(true);
   });
 
   it("resolves symlinks before policy matching", () => {
-    mkdirSync(ws, { recursive: true });
     // workspace 内的 symlink 指向平台保护文件: 读必须被拒
-    symlinkSync(ws + "/../guard-secret.sqlite", ws + "/leak");
-    const readRes = guard.checkCanRead(ws + "/leak");
+    symlinkSync(guardSecret, join(ws, "leak"));
+    const readRes = guard.checkCanRead(join(ws, "leak"));
     expect(readRes.allowed).toBe(false);
 
     // workspace 内的 symlink 指向 allowWrite 之外: 写必须被拒
-    symlinkSync("/tmp/test-bot-guard-outside-target", ws + "/escape");
-    const writeRes = guard.checkCanWrite(ws + "/escape");
+    symlinkSync(join(root, "outside-target"), join(ws, "escape"));
+    const writeRes = guard.checkCanWrite(join(ws, "escape"));
     expect(writeRes.allowed).toBe(false);
   });
 });

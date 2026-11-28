@@ -16,6 +16,7 @@ import {
   extractMediaMarkers,
 } from "./runtime/media-outbound.ts";
 import { splitMessage } from "./runtime/segmenter.ts";
+import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { planVisionInput } from "./runtime/vision-input.ts";
 import { getImageProcessor } from "./runtime/image-processor.ts";
 import { resolveModelMetadata } from "../core/model-metadata.ts";
@@ -348,7 +349,12 @@ export class ChannelManager implements ChannelDispatchRuntime {
             known: metadata.source !== "fallback",
           }
         : undefined,
-      { processor: () => getImageProcessor() },
+      {
+        processor: () => getImageProcessor(),
+        limits: imageLimits(
+          agent ? AgentManager.getInstance().getModel(agent.model.provider, agent.model.modelId) : undefined,
+        ),
+      },
     );
     if (visionPlan.mode === "reject") {
       this.store.recordAudit("channel.image_unsupported", {

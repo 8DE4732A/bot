@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
 import type { McpServerDefinition } from "../../config/database-store.ts";
 import { DatabaseStore } from "../../config/database-store.ts";
 import { buildChildProcessEnv } from "../../config/sandbox-defaults.ts";
@@ -66,18 +66,36 @@ function truncate(text: string): string {
   return text.length > DESCRIPTION_MAX_CHARS ? text.slice(0, DESCRIPTION_MAX_CHARS) + "…" : text;
 }
 
-/** MCP 工具结果 → durable 工具输出 (text 拼接 + structuredContent 附 JSON, 20KB 截断) */
-function formatCallResult(result: Record<string, unknown>): string {
-  const parts: string[] = [];
+/** MCP 工具结果 → durable 工具输出 (保留原生 image block 由 fit-images 适配；文本 20KB 截断) */
+function formatCallResult(result: Record<string, unknown>): (TextContent | ImageContent)[] {
+  const textParts: string[] = [];
+  const images: ImageContent[] = [];
   for (const item of (result.content as any[]) ?? []) {
-    if (item?.type === "text" && typeof item.text === "string") parts.push(item.text);
-    else parts.push(JSON.stringify(item));
+    if (item?.type === "text" && typeof item.text === "string") {
+      textParts.push(item.text);
+    } else if (
+      item?.type === "image" &&
+      typeof item.data === "string" &&
+      typeof item.mimeType === "string"
+    ) {
+      images.push({ type: "image", data: item.data, mimeType: item.mimeType });
+    } else {
+      textParts.push(JSON.stringify(item));
+    }
   }
   if (result.structuredContent !== undefined) {
-    parts.push(`[structured] ${JSON.stringify(result.structuredContent)}`);
+    textParts.push(`[structured] ${JSON.stringify(result.structuredContent)}`);
   }
-  if (result.isError === true) parts.push("[mcp tool reported an error]");
-  return truncateMiddleBytes(parts.join("\n") || "(empty result)", MCP_OUTPUT_MAX_BYTES);
+  if (result.isError === true) textParts.push("[mcp tool reported an error]");
+  const out: (TextContent | ImageContent)[] = [];
+  if (textParts.length > 0 || images.length === 0) {
+    out.push({
+      type: "text",
+      text: truncateMiddleBytes(textParts.join("\n") || "(empty result)", MCP_OUTPUT_MAX_BYTES),
+    });
+  }
+  out.push(...images);
+  return out;
 }
 
 /** 配置指纹: 连接缓存的 key 成分——配置变化必须重建连接 (pi 的 entry 绑定语义) */
@@ -252,7 +270,7 @@ export class McpBridge {
           defineTool({
             name: toolName,
             description,
-            parameters: Type.Unsafe(inputSchema as any),
+            parameters: inputSchema,
             outputLimits: { maxBytes: MCP_OUTPUT_MAX_BYTES, retain: "head" },
             async execute(args: any) {
               const started = Date.now();
@@ -274,7 +292,7 @@ export class McpBridge {
                   { server: server.id, tool: t.name, argsSummary, durationMs: Date.now() - started, serverError: (result as any).isError === true },
                 );
                 return {
-                  output: [{ type: "text", text: formatCallResult(result as Record<string, unknown>) }],
+                  output: formatCallResult(result as Record<string, unknown>),
                   isError: (result as any).isError === true,
                 };
               } catch (err) {

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
+import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { planVisionInput, sniffImageMime, type InboundModelInfo } from "../src/channels/runtime/vision-input.ts";
-import { getImageProcessor } from "../src/channels/runtime/image-processor.ts";
+import { createLazyImageProcessor, getImageProcessor } from "../src/channels/runtime/image-processor.ts";
 import type { MediaAttachment } from "../src/channels/base.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -202,5 +203,24 @@ describe("planVisionInput", () => {
   test("处理器加载：源码运行可用（worker 或内嵌 wasm），探测字节不被分离", async () => {
     const processor = await getImageProcessor();
     expect(processor).toBeDefined();
+  });
+
+  test("createLazyImageProcessor：合法 PNG 可通过 fitImage，损坏图片被 omit", async () => {
+    const lazy = createLazyImageProcessor();
+    const valid1x1Png = Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const okFit = await fitImage(valid1x1Png, "image/png", DEFAULT_IMAGE_LIMITS, lazy);
+    expect(okFit.kind).toBe("fitted");
+    if (okFit.kind === "fitted") {
+      expect(okFit.image.mimeType).toBe("image/png");
+      expect(okFit.image.data.length).toBeGreaterThan(0);
+    }
+
+    const badFit = await fitImage(PNG, "image/png", DEFAULT_IMAGE_LIMITS, lazy);
+    expect(badFit.kind).toBe("omitted");
   });
 });

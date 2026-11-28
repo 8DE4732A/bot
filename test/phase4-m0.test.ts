@@ -98,6 +98,20 @@ describe("phase4: tryCommand 语义", () => {
     const visible = commandRouter.listVisible("im");
     expect(visible.some((d) => d.name === "help")).toBe(true);
     expect(visible.some((d) => d.name === "status")).toBe(true);
+    expect(visible.some((d) => d.name === "continue")).toBe(true);
+  });
+
+  test("/continue 与别名 /cont 解析与 busyPolicy=reject", () => {
+    const p1 = commandRouter.parse("/continue");
+    const p2 = commandRouter.parse("/cont");
+    expect(p1.kind).toBe("command");
+    expect(p2.kind).toBe("command");
+    if (p1.kind === "command" && p2.kind === "command") {
+      expect(p1.def.name).toBe("continue");
+      expect(p2.def.name).toBe("continue");
+      expect(p1.def.busyPolicy).toBe("reject");
+      expect(p1.def.visibility).toBe("all");
+    }
   });
 
   test("非命令输入 handled=false", async () => {

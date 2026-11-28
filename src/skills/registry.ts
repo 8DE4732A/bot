@@ -1,5 +1,6 @@
 import type { Extension } from "@earendil-works/pi-durable";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { createCodingTools } from "@earendil-works/pi-durable/tools";
+import { createLazyImageProcessor } from "../channels/runtime/image-processor.ts";
 import { parseSkillMdContent, type DocumentSkill } from "./document-skills.ts";
 import { logger } from "../utils/logger.ts";
 import { DatetimeTools } from "./builtin/datetime.ts";
@@ -58,7 +59,7 @@ export class SkillRegistry {
       category: "coding",
       builtin: true,
       kind: "extension",
-      extension: CodingTools,
+      extension: createCodingTools({ images: createLazyImageProcessor() }),
     });
 
     this.register({

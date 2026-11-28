@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { obj, str } from "@earendil-works/pi-schema";
 import { SkillRegistry, type BotSkillMetadata } from "../registry.ts";
 import {
   escapeXml,
@@ -97,8 +97,8 @@ export const SkillsCatalog = defineExtension({
       name: "read_skill",
       description:
         "Read the full content of an available skill (SKILL.md). Use the skill's <id> from the <available_skills> catalog.",
-      parameters: Type.Object({
-        id: Type.String({ description: "The skill id from the catalog" }),
+      parameters: obj({
+        id: str({ description: "The skill id from the catalog" }),
       }),
       outputLimits: { maxBytes: READ_SKILL_MAX_BYTES, retain: "head" },
       async execute(args: { id: string }, api: ToolExecutionApi, context: any) {
