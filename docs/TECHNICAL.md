@@ -88,14 +88,14 @@ pi-durable **没有专门的 skill 概念**——它的原语是 Extension（工
 
 ### 2.6 实验性框架的使用姿势
 
-pi-durable 已进入 1.6.x（1.5.0 删除了 `watchEvents`/`retryTask`，`restartLimit` 任务改为显式 terminal；1.6.0 引入可挂起工作——signals、会 park 的工具、`beforeTool` 闸门、`afterTools`/`onYield` 派生任务——并把 `pi.tool` 升到 v4、`pi.generation` 升到 v3，二者与 1.5 的 `pi.live` v3 / `pi.tool` v3 / `pi.generation` v2 一样是单向迁移）。本项目的策略：
+pi-durable 当前锁定 1.11.0（1.5.0 删除了 `watchEvents`/`retryTask`，`restartLimit` 任务改为显式 terminal；1.6.0 引入可挂起工作——signals、会 park 的工具、`beforeTool` 闸门、`afterTools`/`onYield` 派生任务——并把 `pi.tool` 升到 v4、`pi.generation` 升到 v3，二者与 1.5 的 `pi.live` v3 / `pi.tool` v3 / `pi.generation` v2 一样是单向迁移）。本项目的策略：
 
-1. **纯 npm 依赖**：npm 精确 `1.6.0`（`pi-durable`/`pi-ai`/`chord`，并显式声明 `pi-telemetry`），`bun install` 后完全独立（构建/测试/typecheck 均不需要本地 `../pi`）。**关键事实**：Bun 运行时恒解析 node_modules 的 dist，tsconfig paths 对运行时无效（仅 tsc 遵循）——若保留 paths 会出现"类型超前于运行时"的漂移，因此 tsconfig 已移除框架 paths 映射，typecheck 与运行时同源；`execution-env.ts` 直接类型化 override 并前置 PathGuard。工具返回值使用 `output`（1.2.0 起，`content` 已移除）。**升级前必须备份 `conversations.sqlite`**：1.6.0 写过的会话文档（`pi.tool` v4 / `pi.generation` v3）不能被 1.5.x 读取，回滚需恢复备份；`durableBusyCount()` 仍排除 `sleeping`/`blocked` 任务（可跨进程存活，不阻塞队列/drain）。
+1. **纯 npm 依赖**：npm 精确 `1.11.0`（`pi-durable`/`pi-ai`/`chord`，并显式声明 `pi-telemetry` 和 `pi-schema`），`bun install` 后完全独立（构建/测试/typecheck 均不需要本地 `../pi`）。**关键事实**：Bun 运行时恒解析 node_modules 的 dist，tsconfig paths 对运行时无效（仅 tsc 遵循）——若保留 paths 会出现"类型超前于运行时"的漂移，因此 tsconfig 已移除框架 paths 映射，typecheck 与运行时同源；`execution-env.ts` 直接类型化 override 并前置 PathGuard。工具返回值使用 `output`（1.2.0 起，`content` 已移除）。**升级前必须备份 `conversations.sqlite`**：1.6.0 写过的会话文档（`pi.tool` v4 / `pi.generation` v3）不能被 1.5.x 读取，回滚需恢复备份；`durableBusyCount()` 仍排除 `sleeping`/`blocked` 任务（可跨进程存活，不阻塞队列/drain）。
 2. **只用公开导出**：`Harness`/`ConversationView`/`LiveState`/`AssistantEntry`/`defineTool` 均从主入口 import；凡是需要 `as any` 读框架内部的地方都是升级雷区，一律换成类型化 API 或封装适配层。
 3. **对框架行为做实证**：不信任文档记忆，关键契约（undefined 语义、env 重建时机、configure 提交成本、close 链）都在框架源码中核实过（见 `../pi/packages/durable/src/`），部分写入了 `test/` 固化。
 4. **1.5.0 迁移要点**：`watchEvents` → `harness.observeConversation()` 同步 observer（`live-view.ts` 归约）；`onReport` 单参数 `Report`（`kind`/`error`）；`SessionEnd` 用 `kind`；env watch 用 `FileChange` / `FileWatcher.stop`；`TaskInspection.state.kind` 用 `pending`；restart-limited 任务 terminal（自定义 `task_faulted`、内置 `task_interrupted`）后由 onReport 按 durable id 回写业务 `blocked`，用 `recreate-durable` 恢复，不再有 `retryTask`；`system_config.agent_max_turns` 映射到官方 `AgentState.maxTurns`（默认 `0` = 关闭）。
 
-5. **1.6.0 迁移要点**：① chord v2 成为包根，`Context` 只从 `@earendil-works/chord/context` 导出（bot 两处导入已改）；② `ConversationView` 结构未变，但 `pi.live` 工具槽新增 `sleeping`/`waiting`（parked 调用）、sleep 的 `until` 变为可选——`live-view.ts` 只上报 `running`/`done`，`sleeping`/`waiting` 按运行中展示，槽位消失时统一补 `done`，`describeDurableState` 透传可选 `until`；③ 工具 `execute()` 可返回 `ToolPark`、结果 `durationMs` 改为整段跨度——bot 无 park 工具，telemetry 兜底口径随框架变化；④ 1.5.1 起支持按会话 `configure({ compaction })`：bot 用 `buildConversationCompactionSettings()` 给普通/定时会话各下发一套 `CompactionSettings`（自带 `modelOverrides` 才能压过 harness override），普通会话不再被定时任务 50k 阈值拖累；策略/模型窗口变化进入配置指纹；⑤ `images/fit` 接入入站图片（`image-processor.ts` 懒加载 Photon + 1×1 探测；源码运行走 worker，单文件二进制用 `photon-wasm.ts` 内嵌 wasm 在进程内处理；解码前按文件头拦截 >40MP 图片）；⑥ 直接受益的框架修复：`Submission.wait()`/`waitForTask()` 取消竞态的 unhandled rejection、scheduler 规划期 `waiting/completing` 卡死、长任务链 O(n²)、`listDir` 枚举竞态 ENOENT、`SqliteStorage.commit` 语句数下降。
+5. **1.6.0 迁移要点**：① chord v2 成为包根，`Context` 只从 `@earendil-works/chord/context` 导出（bot 两处导入已改）；② `ConversationView` 结构未变，但 `pi.live` 工具槽新增 `sleeping`/`waiting`（parked 调用）、sleep 的 `until` 变为可选——`live-view.ts` 只上报 `running`/`done`，`sleeping`/`waiting` 按运行中展示，槽位消失时统一补 `done`，`describeDurableState` 透传可选 `until`；③ 工具 `execute()` 可返回 `ToolPark`、结果 `durationMs` 改为整段跨度——bot 无 park 工具，telemetry 兜底口径随框架变化；④ 1.5.1 起支持按会话 `configure({ compaction })`：bot 用 `buildConversationCompactionSettings()` 给普通/定时会话各下发一套 `CompactionSettings`（自带 `modelOverrides` 才能压过 harness override），普通会话不再被定时任务 50k 阈值拖累；策略/模型窗口变化进入配置指纹；⑤ `images/fit` 接入入站图片（`image-processor.ts` 懒加载 pi-images + 1×1 探测；源码运行走 worker，单文件二进制用 `pi-images-wasm.ts` 内嵌 wasm 在进程内处理；解码前按文件头拦截 >40MP 图片）；⑥ 直接受益的框架修复：`Submission.wait()`/`waitForTask()` 取消竞态的 unhandled rejection、scheduler 规划期 `waiting/completing` 卡死、长任务链 O(n²)、`listDir` 枚举竞态 ENOENT、`SqliteStorage.commit` 语句数下降。
 
 ---
 
@@ -248,3 +248,14 @@ bun run build:binary    # 含 build:web 的单二进制
 - 报告落盘 `/tmp/bot-reviewN-*.md`，修复清单回写 prompt 作为下轮基线
 
 后续大改动（尤其安全相关）建议沿用此循环。
+
+## pi-durable 1.7.0 → 1.11.0 发布与回滚
+
+1. 停止所有访问同一工作目录的 bot 进程。保留旧二进制，使用 SQLite 备份接口为 `.bot/bot.sqlite` 和 `.bot/conversations.sqlite` 在同一停写窗口创建备份。逐库执行 `PRAGMA integrity_check`，确认均返回 `ok`。不要只复制仍有 WAL 的主文件。备份包含凭据，应限制访问。
+2. 在恢复的副本上先验证升级，隔离真实渠道及外部任务。首次打开会话库时由上游原子迁移到 schema v3，任务类型、请求 ID、文档类型和键的索引列从 JSON 字符串变为文本。业务库无新增迁移。遇到 NUL 或孤立代理项时迁移失败，保留原库排查，勿跳过版本或清空历史。
+3. 启动新版后检查会话库 `SELECT version FROM durable_schema` 返回 3，并核对历史消息、定时任务唤醒时间以及运行记录。跨版本测试使用 `test/fixtures/durable-1.7.sql`，覆盖执行检查点重放、历史提交去重、未来任务和二次启动。
+4. 回滚先停机，另存升级后的两库及运行记录。将升级前的成对备份还原到干净目录，避免复用新版 WAL/SHM。核对升级后已产生的外部效果和新增消息，处理可能重复触发的任务后再启用旧程序。只换回 1.7.0 二进制无法保证兼容。
+
+图片处理直接依赖 `@earendil-works/pi-images@0.1.1`。源码优先使用 Worker，单文件使用内嵌 WASM。初始化探测每种路径最多等待 5 秒，单图异步等待上限 10 秒，初始化全部失败或单图超时后冷却 30 秒。超时不会强制终止底层 Worker 或抢占同步 WASM。源文件大小和解码前像素检查仍需保留。
+
+`SandboxedExecutionEnv.flushDir` 使用写权限校验。升级后新增的父类方法必须逐项审核。平台保护路径和受保护的硬链接不受写权限开关影响。`Conversation.abort()` 返回的撤回队列不自动重放，业务提交继续按 requestId 去重。

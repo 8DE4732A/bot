@@ -1,7 +1,8 @@
+import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
@@ -656,5 +657,71 @@ afterAll(() => {
     rmSync(tmp, { recursive: true, force: true });
   } catch {
     /* ignore */
+  }
+});
+
+test("1.7 → 1.11：按原检查点恢复、复用历史提交且二次重启不重复执行", async () => {
+  const path = join(tmp, "legacy.sqlite");
+  const legacy = new Database(path);
+  try {
+    legacy.exec(readFileSync(join(import.meta.dir, "fixtures/durable-1.7.sql"), "utf8"));
+  } finally {
+    legacy.close();
+  }
+  const until = 4_102_444_800_000;
+  for (const [id, next] of [["legacy", 1000], ["future", until]] as const) {
+    store.saveScheduledTask(makeTask({ id, scheduleType: "once", nextRunAt: next, runAt: next }));
+  }
+  const runs: string[] = [];
+  const submissions: number[] = [];
+  for (let boot = 0; boot < 2; boot++) {
+    const storage = await openNodeSqliteStorage(path);
+    const registry = createRegistry();
+    registry.install(SchedulerSystemExtension);
+    const harness = await Harness.open(storage, {
+      models: () => ModelFactory.createConfiguredModels(),
+      registry,
+    }, BACKGROUND_CONTEXT);
+    try {
+      const conversation = await harness.conversation(2 as ConversationId, BACKGROUND_CONTEXT);
+      expect(conversation).toBeDefined();
+      setSchedulerRunner({
+        isReady: () => true,
+        async runScheduledPrompt(input) {
+          runs.push(input.runKey);
+          const submission = await conversation!.submit({
+            type: "input", content: "重放", requestId: input.runKey,
+          }, BACKGROUND_CONTEXT);
+          submissions.push(submission.id);
+          const reserved = store.reserveScheduledRun({
+            ...input, now: Date.now(), leaseOwner: "upgrade", leaseMs: 60_000,
+            advanceSchedule: true, nextRunAt: undefined,
+          });
+          if (reserved.kind !== "reserved") throw new Error(reserved.kind);
+          const finished = store.finishScheduledRun({
+            runId: reserved.run.id, owner: "upgrade", fence: reserved.run.leaseFence,
+            status: "done", result: "ok", now: Date.now(),
+          });
+          if (!finished.ok) throw new Error("finish failed");
+          return { kind: "completed", runId: reserved.run.id, answer: "ok" };
+        },
+        async currentRunFence() { return 1; },
+        async cancelChatForTask() { return { chatExited: true, idle: true, reason: "no_active_chat" }; },
+        async markConversationPoisoned() {},
+        async releaseRunLease() {},
+      });
+      harness.resume();
+      const settled = await harness.waitForTask(10 as TaskId, BACKGROUND_CONTEXT);
+      expect(settled.state.outcome).toMatchObject({ status: "completed", result: { reason: "done" } });
+      expect((await harness.getTask(11 as TaskId, BACKGROUND_CONTEXT))?.state)
+        .toMatchObject({ status: "sleeping", until, checkpoint: { phase: "wait" } });
+      expect(runs).toEqual(["schedule:legacy:0:1000"]);
+      expect(submissions).toEqual([9]);
+      expect(store.getScheduledTaskRaw("legacy")?.runCount).toBe(1);
+    } finally {
+      setSchedulerRunner(undefined);
+      await harness.close(BACKGROUND_CONTEXT);
+      await storage.close(BACKGROUND_CONTEXT);
+    }
   }
 });

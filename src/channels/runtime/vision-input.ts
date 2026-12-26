@@ -7,7 +7,7 @@ import {
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import type { UserInput } from "@earendil-works/pi-durable";
 import type { MediaAttachment } from "../base.ts";
-import { imagePixelSize } from "./image-size.ts";
+import { imagePixelSize, MAX_DECODE_PIXELS } from "./image-size.ts";
 
 const INLINE_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
@@ -28,7 +28,7 @@ export interface VisionInputOptions {
   readFile?: (path: string) => Promise<Uint8Array>;
   /**
    * 1.6.0：按模型限制缩放/转换图片的处理器（`images/fit` 的 `ImageProcessor`）。
-   * 传函数则推迟到真正有图片要处理时才解析（纯文本消息不加载 Photon）。
+   * 传函数则推迟到真正有图片要处理时才解析（纯文本消息不加载 pi-images）。
    */
   processor?: ImageProcessor | (() => Promise<ImageProcessor | undefined>);
   /** 图片适配限制（maxBytes 为 base64 长度上限）；缺省 DEFAULT_IMAGE_LIMITS */
@@ -39,13 +39,6 @@ export interface VisionInputOptions {
 
 /** 默认源文件上限：比旧 base64 预检（≈3.4MiB）宽容，又避免把超大原图送进解码器。 */
 const DEFAULT_MAX_SOURCE_BYTES = 8 * 1024 * 1024;
-
-/**
- * 解码前的像素上限（40MP）：压缩字节很小但宽高极大的图片会让 Photon 按
- * 宽×高×4 分配 wasm 内存（且永不收缩），足以拖垮网关进程。只对有解码的
- * 处理器路径生效；无处理器时图片不解码，没有这个风险。
- */
-const MAX_DECODE_PIXELS = 40_000_000;
 
 /** 按文件头判断真实图片格式，避免把伪装成图片的文件直接发给模型。 */
 export function sniffImageMime(bytes: Uint8Array): string | undefined {
@@ -119,7 +112,7 @@ export async function planVisionInput(
 
   const limits = options.limits ?? DEFAULT_IMAGE_LIMITS;
   const maxSourceBytes = options.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
-  // 处理器在“确实有图片且模型支持”之后才解析：纯文本消息不加载 Photon
+  // 处理器在“确实有图片且模型支持”之后才解析：纯文本消息不加载 pi-images
   const processor =
     typeof options.processor === "function" ? await options.processor() : options.processor;
   const read = options.readFile ?? (async (path: string) => new Uint8Array(await readFile(path)));
@@ -154,13 +147,13 @@ export async function planVisionInput(
       skipped++;
       continue;
     }
+    // 处理器不可用时也不透传超大像素图片。
+    const size = imagePixelSize(bytes, mimeType);
+    if (size && size.width * size.height > MAX_DECODE_PIXELS) {
+      skipped++;
+      continue;
+    }
     if (processor) {
-      // 解码前按文件头拦「小文件、巨像素」的解压炸弹
-      const size = imagePixelSize(bytes, mimeType);
-      if (size && size.width * size.height > MAX_DECODE_PIXELS) {
-        skipped++;
-        continue;
-      }
       const fitted = await fitImage(bytes, mimeType, limits, processor);
       if (fitted.kind === "omitted") {
         skipped++;

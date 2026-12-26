@@ -488,6 +488,10 @@ export class SandboxedExecutionEnv extends NodeExecutionEnv {
     return this.guardWrite(path, (rp) => super.flushFile(rp, context));
   }
 
+  public override async flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+    return this.guardWrite(path, (rp) => super.flushDir(rp, context));
+  }
+
   public override async renameFile(
     sourcePath: string,
     destinationPath: string,

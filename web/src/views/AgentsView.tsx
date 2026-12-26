@@ -444,12 +444,18 @@ function WorkspacePanel({ agent, onClose }: { agent: Agent; onClose: () => void 
 }
 
 /* ---------------- Agent 列表视图 ---------------- */
-export function AgentsView() {
+export function AgentsView({ create = false }: { create?: boolean }) {
   const agentsQ = useAsync(() => api.listAgents(), []);
   const skillsQ = useAsync(() => api.listSkills(), []);
   const providersQ = useAsync(() => api.listProviders(), []);
   const toast = useToast();
   const form = useFormDialog<Agent>();
+  useEffect(() => {
+    if (create) {
+      form.open();
+      history.replaceState(null, "", "#/agents");
+    }
+  }, [create]);
   const [workspaceAgent, setWorkspaceAgent] = useState<Agent | null>(null);
 
   const agents = agentsQ.data ?? [];

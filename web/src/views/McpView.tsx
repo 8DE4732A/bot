@@ -324,6 +324,7 @@ export function McpView() {
       ) : (
         <div className="grid">
           {servers.map((s) => {
+            const endpoint = s.transport === "stdio" ? [s.command, ...(s.args ?? [])].slice(0, 2).join(" ") : s.url;
             const skill = skills.find((x) => x.id === `mcp__${s.id}`);
             const toolCount = skill?.toolCount;
             return (
@@ -342,12 +343,12 @@ export function McpView() {
                 <div className="meta-list">
                   <div className="meta-row">
                     <span className="meta-label">传输</span>
-                    <span className="meta-val">
+                    <span className="meta-val mcp-transport">
                       <span className={`badge ${KIND_BADGE[s.transport]}`}>
                         <span className="mono mono--plain">{s.transport}</span>
                       </span>
-                      <span className="mono mono--plain">
-                        {s.transport === "stdio" ? [s.command, ...(s.args ?? [])].slice(0, 2).join(" ") : s.url}
+                      <span className="mono mono--plain mcp-endpoint" title={endpoint}>
+                        {endpoint}
                       </span>
                     </span>
                   </div>

@@ -12,7 +12,7 @@ import type { AuditLog, AuditPage } from "../types";
 const PAGE_SIZE = 50;
 
 /** 严重度语义: risk=拦截/错误, warn=尝试/告警, ink=普通记录 */
-function severityOf(eventType: string): { cls: string; label: string } {
+export function severityOf(eventType: string): { cls: string; label: string } {
   if (/blocked|denied|violation|error|refused|failed/.test(eventType)) return { cls: "badge badge--risk", label: "拦截" };
   if (/sandbox|warn|retry|timeout/.test(eventType)) return { cls: "badge badge--warn", label: "警告" };
   return { cls: "badge badge--ink", label: "记录" };
@@ -99,7 +99,7 @@ export function AuditView() {
       <div className="page__head">
         <div>
           <div className="eyebrow">Sandbox Audit</div>
-          <h1 className="page__title">沙盒审计日志</h1>
+          <h1 className="page__title">审计日志</h1>
           <p className="page__desc">
             应用层路径拦截、内核级 ASRT 沙盒事件与平台操作审计。共 <span className="mono mono--plain">{total}</span> 条
             (60s 内同型重复已折叠)。

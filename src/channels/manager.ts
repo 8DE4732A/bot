@@ -336,8 +336,8 @@ export class ChannelManager implements ChannelDispatchRuntime {
     const agent = this.store.getAgent(agentId);
     const provider = agent ? this.store.getModelProvider(agent.model.provider) : undefined;
     const metadata = agent && provider ? resolveModelMetadata(provider, agent.model.modelId, this.store) : undefined;
-    // 1.6.0：图片先按模型限制缩放/转换（Photon 不可用时自动退回“超限跳过”）；
-    // 传惰性 getter，纯文本/不支持图片的消息不加载 Photon
+    // 1.6.0：图片先按模型限制缩放/转换（pi-images 不可用时自动退回“超限跳过”）；
+    // 传惰性 getter，纯文本/不支持图片的消息不加载 pi-images
     const visionPlan = await planVisionInput(
       message.content,
       message.attachments,

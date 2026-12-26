@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterAll, describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -568,4 +569,21 @@ describe("五期: 工作区路径", () => {
     expect(conflicts.has("b")).toBe(true);
     expect(conflicts.has("c")).toBe(true);
   });
+});
+
+test("flushDir 校验实际写入目录，拒绝越界及符号链接", async () => {
+  const ws = join(tmp, "flush-workspace");
+  const outside = join(tmp, "flush-outside");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(ws, "escape"));
+  const sandboxConfig = defaultSandbox(ws);
+  sandboxConfig.filesystem.allowWrite = [ws];
+  const env = new SandboxedExecutionEnv({ cwd: ws, agentId: "flush", sandboxConfig });
+  expect((await env.flushDir(ws, BACKGROUND_CONTEXT)).ok).toBe(true);
+  for (const path of [outside, join(ws, "escape")]) {
+    const result = await env.flushDir(path, BACKGROUND_CONTEXT);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("permission_denied");
+  }
 });

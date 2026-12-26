@@ -1,9 +1,11 @@
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { defaultSandbox } from "../src/config/sandbox-defaults.ts";
 import { afterAll, describe, expect, it } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PathGuard } from "../src/sandbox/path-guard.ts";
-import { hardlinkBlocked } from "../src/sandbox/execution-env.ts";
+import { hardlinkBlocked, SandboxedExecutionEnv } from "../src/sandbox/execution-env.ts";
 
 describe("Sandbox hardlink guard", () => {
   it("blocks hardlink creation commands", () => {
@@ -169,4 +171,26 @@ describe("Sandbox PathGuard (hardened semantics)", () => {
     const writeRes = guard.checkCanWrite(join(ws, "escape"));
     expect(writeRes.allowed).toBe(false);
   });
+});
+
+it("上游新增执行环境方法必须经过沙盒审计", () => {
+  // 路径计算无 I/O，readTextLines 委托已受保护的 openTextLineReader，cleanup 回收进程。
+  const inherited = Object.getOwnPropertyNames(NodeExecutionEnv.prototype)
+    .filter((name) => !Object.hasOwn(SandboxedExecutionEnv.prototype, name));
+  expect(inherited.sort()).toEqual(["absolutePath", "cleanup", "joinPath", "readTextLines"]);
+});
+
+it("关闭沙盒时仍拒绝向平台保护目录写入", () => {
+  const root = mkdtempSync(join(tmpdir(), "flush-guard-"));
+  try {
+    const config = defaultSandbox(root);
+    config.enabled = false;
+    const protectedDir = join(root, "protected");
+    mkdirSync(protectedDir);
+    const guard = new PathGuard(root, config, [protectedDir]);
+    expect(guard.checkCanWrite(protectedDir).allowed).toBe(false);
+    expect(guard.checkCanWrite(root).allowed).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

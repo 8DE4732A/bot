@@ -256,12 +256,17 @@ export class PathGuard {
   }
 
   public checkCanWrite(rawPath: string): { allowed: boolean; reason?: string; realPath?: string } {
-    if (!this.enabled) return { allowed: true, realPath: this.resolveReal(this.normalizePath(rawPath)) };
     const norm = this.resolveReal(this.normalizePath(rawPath));
 
     // 与读侧相同的 inode 防护: 经硬链接改写平台数据文件同样必须拦截
     const inodeHit = this.checkInode(norm);
     if (inodeHit) return { allowed: false, reason: inodeHit.replace("Read", "Write"), realPath: norm };
+
+    // flushDir 等目录操作也必须遵守平台保护，不能仅依靠普通文件的 inode。
+    if (this.platformDenyRead.some((deny) => this.matchPattern(norm, deny))) {
+      return { allowed: false, reason: `Write access denied by platform rule: '${rawPath}' is platform-protected` };
+    }
+    if (!this.enabled) return { allowed: true, realPath: norm };
 
     // 1. Check denyWrite first
     for (const deny of this.config.denyWrite) {

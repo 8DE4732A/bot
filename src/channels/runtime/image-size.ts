@@ -1,7 +1,7 @@
 /**
  * 从图片文件头解析像素尺寸，供入站图片在解码前做「解压炸弹」预检。
  *
- * 为什么需要：Photon 解码按 宽×高×4 分配 wasm 内存且永不收缩；一张几 MiB 的
+ * 为什么需要：部分格式解码时需要按完整像素数分配内存；一张几 MiB 的
  * 高压缩 JPEG/PNG 可以解出上亿像素（数百 MB～GB），足以把网关进程拖入 OOM。
  * 只读头部，不依赖解码器。
  */
@@ -115,3 +115,6 @@ function readUint32BE(bytes: Uint8Array, offset: number): number {
     ((bytes[offset]! << 24) | (bytes[offset + 1]! << 16) | (bytes[offset + 2]! << 8) | bytes[offset + 3]!) >>> 0
   );
 }
+
+/** 所有图片入口统一在解码前限制像素数。 */
+export const MAX_DECODE_PIXELS = 40_000_000;

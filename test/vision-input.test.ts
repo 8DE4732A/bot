@@ -178,6 +178,11 @@ describe("planVisionInput", () => {
     });
     expect(prepared).toBe(0);
     expect(plan.mode).toBe("text");
+    const degraded = await planVisionInput("describe", [attachment()], vision, {
+      processor: async () => undefined,
+      readFile: async () => bomb,
+    });
+    expect(degraded.mode).toBe("text");
   });
 
   test("多张图片中部分失败：附加成功的并提示剩余", async () => {

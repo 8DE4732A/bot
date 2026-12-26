@@ -185,6 +185,21 @@ describe("ConversationView 归约器（1.5.0）", () => {
     expect(changes.toolUpdates).toEqual([{ name: "bash", status: "done" }]);
   });
 
+  test("Code Mode 嵌套调用等待后恢复，只结束一次", () => {
+    const state = createTurnViewState();
+    seedTurnView(state, view({ entries: [] }));
+    const update = (status: string) => reduceTurnView(state, view({
+      live: live({ tools: [{ callId: "nested", name: "codemode", status }] }),
+    })).toolUpdates;
+    const running = [{ name: "codemode", status: "running" }];
+    expect(update("running")).toEqual(running);
+    expect(update("waiting")).toEqual([]);
+    expect(update("running")).toEqual(running);
+    expect(update("done")).toEqual([{ name: "codemode", status: "done" }]);
+    expect(update("running")).toEqual([]);
+    expect(update("done")).toEqual([]);
+  });
+
   test("1.6.0 parked 状态（sleeping）槽位消失时补 done", () => {
     const state = createTurnViewState();
     seedTurnView(state, view({ entries: [] }));
