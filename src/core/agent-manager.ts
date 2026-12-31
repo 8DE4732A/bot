@@ -1384,20 +1384,17 @@ export class AgentManager {
       leaseFence: effectiveOptions.leaseFence,
       owner: effectiveOptions.owner,
     };
-    this.activeChats.set(activeKey, entry);
+    if (!this.activeChats.has(activeKey)) this.activeChats.set(activeKey, entry);
 
-    if (entry.controller.signal.aborted) {
-      entry.resolveDone();
-      this.activeChats.delete(activeKey);
-      throw new Error("Chat cancelled before start");
-    }
-
-    const run = this.withSessionLock(`${agentId}:${sessionId}`, () =>
-      this.chatLocked(agentId, sessionId, userMessage, onChunk, effectiveOptions, entry),
-    );
-    return run.finally(() => {
-      entry.resolveDone();
-      if (this.activeChats.get(activeKey) === entry) this.activeChats.delete(activeKey);
+    return this.withSessionLock(`${agentId}:${sessionId}`, async () => {
+      this.activeChats.set(activeKey, entry);
+      try {
+        if (entry.controller.signal.aborted) throw new Error("Chat cancelled before start");
+        return await this.chatLocked(agentId, sessionId, userMessage, onChunk, effectiveOptions, entry);
+      } finally {
+        entry.resolveDone();
+        if (this.activeChats.get(activeKey) === entry) this.activeChats.delete(activeKey);
+      }
     });
   }
 

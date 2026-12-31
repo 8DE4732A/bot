@@ -6,7 +6,9 @@ import { networkInterfaces } from "node:os";
 const TRUSTED_HOSTNAMES = new Set<string>(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 // 本机全部网卡地址进信任集 (--host 0.0.0.0 局域网开放时, Host 是实际 IP)
-for (const addrs of Object.values(networkInterfaces())) {
+let interfaces: ReturnType<typeof networkInterfaces> = {};
+try { interfaces = networkInterfaces(); } catch { /* restricted container: loopback only */ }
+for (const addrs of Object.values(interfaces)) {
   for (const addr of addrs ?? []) {
     TRUSTED_HOSTNAMES.add(addr.address);
   }

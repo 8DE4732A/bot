@@ -1025,7 +1025,7 @@ export class DatabaseStore {
       const peerId = sessionId.slice(idx + 1);
       if (this.getChannel(channelInstanceId)) {
         const real = this.getSession(channelInstanceId, peerId);
-        if (real) return real;
+        if (real?.agentId === agentId) return real;
       }
     }
     return this.getSession("channel_session", `${agentId}:${sessionId}`);

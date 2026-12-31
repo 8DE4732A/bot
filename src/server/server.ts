@@ -1,3 +1,4 @@
+import { destination } from "../gateway/workbench.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import QRCode from "qrcode";
 import { DatabaseStore, type ChannelInstanceConfig, type ModelMetadataValues } from "../config/database-store.ts";
@@ -1853,7 +1854,18 @@ export class AdminWebServer {
       // 11a. 会话浏览 (四期 §6.2 #1): channel_sessions 列表 / 会话时间线 /
       //      全文搜索——内容经 pi-durable Conversation API 只读，不触碰私有表。
       if (pathname === "/api/sessions" && method === "GET") {
-        this.sendJson(res, this.store.listSessions());
+        const manager = AgentManager.getInstance();
+        this.sendJson(res, this.store.listSessions().map(row => {
+          const id = String(row.conversationId);
+          const route = manager.resolveConversationSession(id);
+          if (!route || route.agentId !== row.agentId || route.sessionId.startsWith("scheduler:")) return row;
+          const { agentId, sessionId } = route;
+          const mapping = this.store.getSession("channel_session", agentId + ":" + sessionId);
+          if (String(mapping?.conversationId) !== id) return row;
+          return { ...row, sessionId, busy: manager.isBusy(agentId, sessionId),
+            online: !!ChannelManager.getInstance().getAdapter(row.channelInstanceId),
+            deliverable: !!destination(this.store, agentId, sessionId, id) };
+        }));
         return;
       }
       // 显式会话查找 (R1 评审 B6/B14): AgentManager 的哨兵映射行 peerId 是

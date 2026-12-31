@@ -1,3 +1,5 @@
+import { destination } from "./workbench.ts";
+import { ChannelManager } from "../channels/manager.ts";
 import type { WebSocket } from "ws";
 import { WebSocketServer } from "ws";
 import type { IncomingMessage, Server } from "node:http";
@@ -24,6 +26,7 @@ import { logger } from "../utils/logger.ts";
 type BusyMode = "queue" | "interrupt";
 
 interface WsParams {
+  conversationId?: string;
   agentId?: string;
   sessionId?: string;
   message?: string;
@@ -163,7 +166,7 @@ export function attachWsGateway(server: Server, authToken: string | null): WebSo
     if (origin) {
       try {
         const { hostname } = new URL(origin);
-        if (!isTrustedHostname(hostname)) {
+        if (!isTrustedHostname(hostname) || new URL(origin).host !== req.headers.host) {
           socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           socket.destroy();
           return;
@@ -175,14 +178,15 @@ export function attachWsGateway(server: Server, authToken: string | null): WebSo
     }
     // 鉴权: gateway-token (文件 0600, TUI 同用户可读; 文件系统 ACL 即边界);
     // 常量时间比较 (R1 评审 M1/M2, 与 HTTP 侧一致)
-    const provided = url.searchParams.get("token") ?? "";
+    const protocols = req.headers["sec-websocket-protocol"]?.split(",").map(s => s.trim());
+    const provided = protocols?.[0] === "bot.v1" ? protocols[1] : url.searchParams.get("token") ?? "";
     if (authToken && !(typeof provided === "string" && tokensEqual(provided, authToken))) {
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
     wss.handleUpgrade(req, socket, head, (client) => {
-      void handleClient(client, hub);
+      void handleClient(client, hub, !!authToken);
     });
   });
 
@@ -198,7 +202,7 @@ function send(client: WebSocket, payload: unknown): void {
   }
 }
 
-async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
+async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDelivery: boolean): Promise<void> {
   /** 该客户端 attach 的会话键集合 (事件按需转发) */
   const attached = new Set<string>();
   /** 已转发给该客户端的最大 seq (新事件只推增量) */
@@ -280,6 +284,22 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
             }
             for (const e of replay.events) watermarks.set(key, e.seq);
             send(client, { id, result: { sessionId: key, epoch: replay.epoch, events: replay.events, truncated: false } });
+            break;
+          }
+          case "desktop.deliver": {
+            const { agentId, sessionId, conversationId, message } = p;
+            if (!authTokenForDelivery || !agentId || !sessionId || !conversationId ||
+                !attached.has(agentId + ":" + sessionId) || typeof message !== "string" ||
+                !message.trim() || message.length > 4000 || isDraining()) throw new Error("禁止投递");
+            const row = destination(queueStore!, agentId, sessionId, conversationId);
+            const adapter = row && ChannelManager.getInstance().getAdapter(row.channelInstanceId);
+            if (!row || !adapter) throw new Error("渠道离线或会话绑定已变化");
+            try {
+              await adapter.sendMessage(row.peerId, message);
+            } catch {
+              throw new Error("投递未确认，请在原渠道核对");
+            }
+            send(client, { id, result: { delivered: true } });
             break;
           }
           case "prompt.submit": {
