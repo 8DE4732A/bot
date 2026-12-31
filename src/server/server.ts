@@ -1,3 +1,6 @@
+import { filesApi } from "../gateway/uploads.ts";
+import { groupScope } from "../channels/session-route.ts";
+import { destination } from "../gateway/workbench.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import QRCode from "qrcode";
 import { DatabaseStore, type ChannelInstanceConfig, type ModelMetadataValues } from "../config/database-store.ts";
@@ -496,12 +499,17 @@ export class AdminWebServer {
     if (index) {
       // token 注入 (§6.1): HTML 出口统一挂 window.__BOT_TOKEN__——**仅 loopback
       // Host** (R2 评审 B1: 局域网访问不注入, 认证边界不因 0.0.0.0 开放而失效)
+      const nonce = crypto.randomUUID();
       let html = index.body!;
       if (this.authToken && req && isLoopbackPeer(req)) {
-        const injected = `<script>window.__BOT_TOKEN__=${JSON.stringify(this.authToken)};</script></head>`;
+        const injected = `<script nonce="${nonce}">window.__BOT_TOKEN__=${JSON.stringify(this.authToken)};</script></head>`;
         html = html.includes("</head>") ? html.replace("</head>", injected) : html + injected;
       }
-      send(index.mime, "no-cache", html);
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`);
+      send(index.mime, "no-store", html);
       return true;
     }
 
@@ -555,7 +563,8 @@ export class AdminWebServer {
     // NOTE: no CORS headers on purpose, but absence of CORS alone does not stop
     // cross-site form POSTs or DNS rebinding — validate Host/Origin explicitly.
     if (!isTrustedHost(req.headers.host, this.host) ||
-        !isTrustedOrigin(req.headers.origin, this.host)) {
+        !isTrustedOrigin(req.headers.origin, this.host) ||
+        (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
       this.sendError(res, 403, "Forbidden host/origin");
       return;
     }
@@ -586,6 +595,13 @@ export class AdminWebServer {
           !pathname.startsWith("/api/channel-webhook/") &&
           !this.authorized(req, url)) {
         this.sendError(res, 401, "Unauthorized (missing/invalid x-bot-token)");
+        return;
+      }
+
+      if (pathname === "/api/desk-files") {
+        if (!this.authToken || !this.authorized(req)) return this.sendError(res, 401, "Token required");
+        try { await filesApi(req, res, url); }
+        catch (err) { this.sendError(res, 400, err instanceof Error && !("code" in err) ? err.message : "附件不可用"); }
         return;
       }
 
@@ -1144,6 +1160,10 @@ export class AdminWebServer {
             return;
           }
           const previous = this.store.getChannel(body.id);
+          if (!previous && (body.id.includes(":") || ["group-v1", "local", "channel_session", "scheduler", "web-playground"].includes(body.id))) {
+            this.sendError(res, 400, "保留的会话命名空间");
+            return;
+          }
           // terminal 只能编辑既有实例；其他类型按 creatable 判定
           if (!previous && !descriptor.creatable) {
             this.sendError(
@@ -1853,7 +1873,19 @@ export class AdminWebServer {
       // 11a. 会话浏览 (四期 §6.2 #1): channel_sessions 列表 / 会话时间线 /
       //      全文搜索——内容经 pi-durable Conversation API 只读，不触碰私有表。
       if (pathname === "/api/sessions" && method === "GET") {
-        this.sendJson(res, this.store.listSessions());
+        const manager = AgentManager.getInstance();
+        this.sendJson(res, this.store.listSessions().map(row => {
+          const id = String(row.conversationId);
+          const route = manager.resolveConversationSession(id);
+          if (!route || route.agentId !== row.agentId || route.sessionId.startsWith("scheduler:")) return row;
+          const { agentId, sessionId } = route;
+          const mapping = this.store.getSession("channel_session", agentId + ":" + sessionId);
+          if (String(mapping?.conversationId) !== id) return row;
+          const scope = groupScope(sessionId);
+          return { ...row, ...scope, sessionId, busy: manager.isBusy(agentId, sessionId),
+            online: !!ChannelManager.getInstance().getAdapter(scope?.channelInstanceId ?? row.channelInstanceId),
+            deliverable: !!destination(this.store, agentId, sessionId, id) };
+        }));
         return;
       }
       // 显式会话查找 (R1 评审 B6/B14): AgentManager 的哨兵映射行 peerId 是

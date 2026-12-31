@@ -336,6 +336,12 @@ export interface ChatChunk {
 /* ---------------- 会话浏览（四期 §6.2 #1） ---------------- */
 
 export interface SessionRow {
+  sessionId?: string;
+  busy?: boolean;
+  online?: boolean;
+  deliverable?: boolean;
+  threadId?: string;
+  senderId?: string;
   channelInstanceId: string;
   peerId: string;
   agentId: string;

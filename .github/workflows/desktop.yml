@@ -1,0 +1,77 @@
+name: Verify CLI and desktop
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+permissions:
+  contents: read
+env:
+  VERSION: ${{ inputs.version }}
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build:binary && bin/bot --version
+      - run: bun test
+      - name: Exercise desktop routing, live turns and draft isolation
+        if: runner.os == 'Linux'
+        run: node scripts/workbench-browser.mjs
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - name: Compile native sidecar
+        run: |
+          bun run scripts/build-release.ts
+          cpu=$(node -p process.arch)
+          mkdir -p bin
+          cp "dist/release/darwin-$cpu/bot" bin/bot
+          test "$(bin/bot --version)" = "$VERSION"
+          mkdir -p desktop/binaries
+          cp bin/bot desktop/binaries/bot-${{ matrix.target }}
+      - name: Build native app
+        working-directory: desktop
+        run: |
+          rustup default stable
+          bunx @tauri-apps/cli@2.9.6 icon assets/icon.svg
+          cargo metadata --locked --format-version 1 >/dev/null
+          bunx @tauri-apps/cli@2.9.6 build --ci --bundles app --config "$(printf '{"version":"%s"}' "$VERSION")"
+          app="target/release/bundle/macos/Bot Workbench.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+      - name: Ad-hoc sign and verify mounted DMG and extracted ZIP
+        id: package
+        working-directory: desktop
+        run: bash package-macos.sh "${{ matrix.arch }}"
+      - name: Launch both verified copies in fresh workspaces
+        run: bash desktop/smoke-macos.sh "${{ steps.package.outputs.copies }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bot-${{ matrix.target }}
+          if-no-files-found: error
+          path: ${{ steps.package.outputs.preview }}

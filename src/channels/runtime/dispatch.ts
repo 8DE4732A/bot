@@ -1,3 +1,4 @@
+import { inboundSession } from "../session-route.ts";
 import { DatabaseStore } from "../../config/database-store.ts";
 import { logger } from "../../utils/logger.ts";
 import type { InboundMessage } from "../base.ts";
@@ -122,7 +123,7 @@ export class InboundPipeline {
 
       if (this.coalescer) {
         // 元数据取最新一条 + 附件并集 (coalescer metaMerge): 合并派发不丢附件
-        this.coalescer.submit(message.peerId, content, effective);
+        this.coalescer.submit(inboundSession(message), content, effective);
       } else {
         await this.dispatchOne(effective, content);
       }

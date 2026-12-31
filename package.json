@@ -1,6 +1,6 @@
 {
   "name": "bot",
-  "version": "0.2.0",
+  "version": "0.12.0",
   "description": "基于 pi-durable 的多 Agent 沙盒对话网关 (终端 TUI / IM 渠道 / Web 管理台 / 定时任务)",
   "type": "module",
   "license": "UNLICENSED",
@@ -35,6 +35,7 @@
     "ink": "^8.0.0",
     "qrcode": "^1.5.4",
     "react-devtools-core": "file:./vendor/react-devtools-core-stub",
+    "react-markdown": "10.1.0",
     "ws": "^8.22.0",
     "yaml": "^2.9.1"
   },
@@ -45,6 +46,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "playwright-core": "1.66.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "typescript": "^5.8.0",

@@ -368,6 +368,21 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX IF NOT EXISTS idx_channel_sessions_conversation ON channel_sessions(conversation_id);
     `);
   },
+  // v8: retain desktop delivery policy across queue recovery. Older clients
+  // omit the new column and retain their gateway behavior.
+  (db) => {
+    const cols = db.prepare("PRAGMA table_info(gateway_queued_prompts)").all() as { name: string }[];
+    if (cols.length && !cols.some(c => c.name === "source")) {
+      db.exec("ALTER TABLE gateway_queued_prompts ADD COLUMN source TEXT NOT NULL DEFAULT 'gateway'");
+    }
+  },
+  // v9: bind queued desktop submissions to the selected conversation.
+  (db) => {
+    const cols = db.prepare("PRAGMA table_info(gateway_queued_prompts)").all() as { name: string }[];
+    if (cols.length && !cols.some(c => c.name === "conversation_id")) {
+      db.exec("ALTER TABLE gateway_queued_prompts ADD COLUMN conversation_id TEXT");
+    }
+  },
 ];
 
 export function runMigrations(db: DatabaseSync) {
@@ -402,19 +417,22 @@ export function runMigrations(db: DatabaseSync) {
 }
 
 function repairLatestSchema(db: DatabaseSync): void {
-  const latest = MIGRATIONS[MIGRATIONS.length - 1];
+  const telemetry = MIGRATIONS[6];
   const sentinel = "model_metadata";
   const present = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(sentinel);
-  if (present) return;
+  const queue = db.prepare("PRAGMA table_info(gateway_queued_prompts)").all() as { name: string }[];
+  if (present && (!queue.length || (queue.some(c => c.name === "source") && queue.some(c => c.name === "conversation_id")))) return;
   logger.warn(
     "Database",
-    `Schema version is ahead of this build but '${sentinel}' is missing; replaying the latest idempotent migration`,
+    `Schema version is ahead of this build but schema is incomplete; repairing v7/v8/v9`,
   );
   try {
     db.exec("BEGIN IMMEDIATE");
-    latest(db);
+    if (!present) telemetry(db);
+    MIGRATIONS[7](db);
+    MIGRATIONS[8](db);
     db.exec("COMMIT");
   } catch (err) {
     try {

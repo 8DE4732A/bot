@@ -55,6 +55,12 @@ async function main() {
   const command = firstPositional || "start";
   const sub = command === "gateway" ? (args.find((a, i) => i > args.indexOf("gateway") && !a.startsWith("-")) || "help") : undefined;
 
+  // bot --version / bot version: 版本随构建注入 (git tag 单一真相源)
+  if (command === "version" || args.includes("--version")) {
+    console.log(BOT_VERSION);
+    process.exit(0);
+  }
+
   // Ensure .bot layout under current working directory
   const cwd = process.cwd();
   const paths = ensureBotDirectories(cwd);
@@ -63,12 +69,6 @@ async function main() {
   // Initialize SQLite database
   const db = DatabaseManager.getInstance(paths.dbFile);
   const store = new DatabaseStore(db);
-
-  // bot --version / bot version: 版本随构建注入 (git tag 单一真相源)
-  if (command === "version" || args.includes("--version")) {
-    console.log(BOT_VERSION);
-    process.exit(0);
-  }
 
   // ── gateway 生命周期命令族 (四期 M1): 不启动平台组件, 只操作服务/探测 ──
   if (command === "gateway" && sub !== "start") {
@@ -305,6 +305,7 @@ async function runPlatform(
 
   // 3e. Gateway 控制套接字 (§3.3): 可连接 + 合法 identify 应答 = liveness
   const isSupervised = opts.supervised;
+  let listening = false;
   const controlServer = await startControlSocket(
     instance.socketFile,
     makeControlHandlers({
@@ -330,7 +331,7 @@ async function runPlatform(
         type: a.type,
         name: a.name,
       })),
-      webEndpoint: () => webEndpoint,
+      webEndpoint: () => listening ? webEndpoint : { ...webEndpoint, port: 0 },
     }),
   ).catch((err) => {
     // lock 已保证互斥, bind 失败只剩文件系统异常等真实错误
@@ -353,6 +354,7 @@ async function runPlatform(
   await channelManager.startAll();
   try {
     webEndpoint.port = await webServer.start();
+    listening = true;
     setRuntimeWebEndpoint(webEndpoint);
   } catch (err) {
     // 端口占用等 = 致命配置错 (§3.2): supervised 下 exit 78 + 标记,

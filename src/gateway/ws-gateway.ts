@@ -1,3 +1,6 @@
+import { commitFiles } from "./uploads.ts";
+import { destination } from "./workbench.ts";
+import { ChannelManager } from "../channels/manager.ts";
 import type { WebSocket } from "ws";
 import { WebSocketServer } from "ws";
 import type { IncomingMessage, Server } from "node:http";
@@ -24,9 +27,11 @@ import { logger } from "../utils/logger.ts";
 type BusyMode = "queue" | "interrupt";
 
 interface WsParams {
+  conversationId?: string;
   agentId?: string;
   sessionId?: string;
   message?: string;
+  files?: string[];
   input?: string;
   lastSeq?: number;
   mode?: BusyMode;
@@ -54,6 +59,8 @@ function installQueueDriver(store: DatabaseStore): void {
       const queue = sessionQueues.get(key) ?? [];
       queue.push({
         dbId: row.id,
+        source: row.source,
+        conversationId: row.conversationId,
         agentId: row.agentId,
         sessionId: row.sessionId,
         message: row.message,
@@ -74,7 +81,7 @@ function installQueueDriver(store: DatabaseStore): void {
   }
   EventBus.getInstance().subscribe((e) => {
     if (e.type !== "chat.turn" || e.phase === "start") return;
-    void dispatchQueueFor(`${e.agentId}:${e.sessionId}`);
+    setTimeout(() => void dispatchQueueFor(`${e.agentId}:${e.sessionId}`), 0);
   });
   // 周期轮询自驱动兜底 (R4 评审 B2/R3-B5): durable 恢复任务不发布 chat.turn,
   // 纯事件驱动会漏投——5s 轮询扫描全部队列, 对可用会话出队。inspect 结果
@@ -124,10 +131,19 @@ async function dispatchQueueFor(key: string, sharedDurable?: number): Promise<vo
   if ((manager.isBusy(head.agentId, head.sessionId)) || durable > 0) return;
   fresh.shift();
   if (fresh.length === 0) sessionQueues.delete(key);
+  if (head.source === "desktop" && head.conversationId) {
+    const mapping = queueStore!.getSession("channel_session", key);
+    if (!mapping || mapping.agentId !== head.agentId || String(mapping.conversationId) !== head.conversationId) {
+      if (head.dbId) queueStore!.deleteQueuedPrompt(head.dbId);
+      logger.warn("WsGateway", "Discarded queued desktop prompt after conversation changed");
+      return;
+    }
+  }
   logger.debug("WsGateway", `Queued prompt dispatched for ${key} (${fresh.length} remaining)`);
   void manager
     .chat(head.agentId, head.sessionId, head.message, undefined, {
       messageTime: head.createdAt,
+      source: head.source ?? "gateway",
     })
     .then(() => {
       // 投递成功删持久化行 (失败保留, 重启后恢复重投)
@@ -163,7 +179,7 @@ export function attachWsGateway(server: Server, authToken: string | null): WebSo
     if (origin) {
       try {
         const { hostname } = new URL(origin);
-        if (!isTrustedHostname(hostname)) {
+        if (!isTrustedHostname(hostname) || new URL(origin).host !== req.headers.host) {
           socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
           socket.destroy();
           return;
@@ -175,14 +191,15 @@ export function attachWsGateway(server: Server, authToken: string | null): WebSo
     }
     // 鉴权: gateway-token (文件 0600, TUI 同用户可读; 文件系统 ACL 即边界);
     // 常量时间比较 (R1 评审 M1/M2, 与 HTTP 侧一致)
-    const provided = url.searchParams.get("token") ?? "";
+    const protocols = req.headers["sec-websocket-protocol"]?.split(",").map(s => s.trim());
+    const provided = protocols?.[0] === "bot.v1" ? protocols[1] : url.searchParams.get("token") ?? "";
     if (authToken && !(typeof provided === "string" && tokensEqual(provided, authToken))) {
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
     wss.handleUpgrade(req, socket, head, (client) => {
-      void handleClient(client, hub);
+      void handleClient(client, hub, !!authToken, protocols?.[0] === "bot.v1" ? "desktop" : "gateway");
     });
   });
 
@@ -198,7 +215,7 @@ function send(client: WebSocket, payload: unknown): void {
   }
 }
 
-async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
+async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDelivery: boolean, source: "desktop" | "gateway"): Promise<void> {
   /** 该客户端 attach 的会话键集合 (事件按需转发) */
   const attached = new Set<string>();
   /** 已转发给该客户端的最大 seq (新事件只推增量) */
@@ -243,6 +260,16 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
       const id = req.id ?? null;
       const p = req.params ?? {};
       try {
+        if (p.files && (req.method !== "prompt.submit" || source !== "desktop" || !authTokenForDelivery)) throw Error("附件只可用于已授权的工作台对话");
+        if (source === "desktop" && req.method === "prompt.submit") {
+          const { agentId, sessionId, conversationId } = p;
+          if (!agentId || !sessionId || !attached.has(agentId + ":" + sessionId)) throw new Error("请先连接会话");
+          if (!/^local:[0-9a-f-]{36}$/.test(sessionId)) {
+            const mapping = queueStore!.getSession("channel_session", agentId + ":" + sessionId);
+            if (!mapping || mapping.agentId !== agentId || sessionId.startsWith("scheduler:") ||
+                String(mapping.conversationId) !== conversationId) throw new Error("会话已变化，请重新选择");
+          }
+        }
         switch (req.method) {
           case "session.attach": {
             if (!p.agentId || !p.sessionId) throw new Error("agentId and sessionId are required");
@@ -282,8 +309,24 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
             send(client, { id, result: { sessionId: key, epoch: replay.epoch, events: replay.events, truncated: false } });
             break;
           }
+          case "desktop.deliver": {
+            const { agentId, sessionId, conversationId, message } = p;
+            if (source !== "desktop" || !authTokenForDelivery || !agentId || !sessionId || !conversationId ||
+                !attached.has(agentId + ":" + sessionId) || typeof message !== "string" ||
+                !message.trim() || message.length > 4000 || isDraining()) throw new Error("禁止投递");
+            const row = destination(queueStore!, agentId, sessionId, conversationId);
+            const adapter = row && ChannelManager.getInstance().getAdapter(row.channelInstanceId);
+            if (!row || !adapter) throw new Error("渠道离线或会话绑定已变化");
+            try {
+              await adapter.sendMessage(row.peerId, message);
+            } catch {
+              throw new Error("投递未确认，请在原渠道核对");
+            }
+            send(client, { id, result: { delivered: true } });
+            break;
+          }
           case "prompt.submit": {
-            if (!p.agentId || !p.sessionId || !p.message) throw new Error("agentId, sessionId, and message are required");
+            if (!p.agentId || !p.sessionId || (!p.message && !p.files) || typeof p.message !== "string" || p.message.startsWith("[desk:")) throw new Error("agentId, sessionId, and message are required");
             const key = `${p.agentId}:${p.sessionId}`;
             // drain 期间拒绝新任务 (R1 评审 B6/M6: 与 IM/Web 同一闸口)
             if (isDraining()) {
@@ -293,7 +336,7 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
             // 统一命令层 (R1 评审 B8): prompt 入口先过 tryCommand, 用返回的
             // handled 分流 (R8 simplify: 不再预先 parse 第二遍)——命令获得
             // 统一 busy 语义并回显结果; 非命令输入落回 busy queue/interrupt
-            const outcome = await tryCommand({
+            const outcome = p.files ? {handled:false, result:undefined} : await tryCommand({
               channel: "tui",
               channelInstanceId: "tui",
               peerId: p.sessionId,
@@ -320,12 +363,23 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
               send(client, { id, result: { accepted: "command", ok: result?.ok ?? false, data: result?.data } });
               break;
             }
+            function acceptFiles(queue = false) {
+              let id = 0;
+              const accept = (msg: string) => {
+                p.message = msg;
+                if (queue) id = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, msg, source, source === "desktop" ? p.conversationId : undefined);
+              };
+              if (p.files) commitFiles(p.agentId!, p.sessionId!, p.conversationId, p.files, p.message!, accept);
+              else accept(p.message!);
+              return id;
+            }
             if (manager.isBusy(p.agentId, p.sessionId)) {
               const mode: BusyMode = p.mode === "interrupt" ? "interrupt" : "queue";
               if (mode === "interrupt") {
+                acceptFiles();
                 await manager.abortSession(p.agentId, p.sessionId);
                 void manager
-                  .chat(p.agentId, p.sessionId, p.message)
+                  .chat(p.agentId, p.sessionId, p.message, undefined, { source })
                   .catch((err) => logger.warn("WsGateway", `Interrupt-submit failed: ${err}`));
                 send(client, { id, result: { accepted: "interrupt" } });
               } else {
@@ -335,9 +389,11 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
                 const queue = sessionQueues.get(key) ?? [];
                 if (queue.length >= 16) throw new Error("queue full (16); wait for the current turn to finish");
                 // 受理即落库 (R2 评审 B6): 持久化行随队列条目, 出队成功/清空删除
-                const dbId = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, p.message);
+                const dbId = acceptFiles(true);
                 queue.push({
                   dbId,
+                  conversationId: source === "desktop" ? p.conversationId : undefined,
+                  source,
                   agentId: p.agentId!,
                   sessionId: p.sessionId!,
                   message: p.message,
@@ -350,8 +406,9 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
               // 与 queue 分支同款二次校验 (R3 评审 C-M-4: await import 的
               // 微任务窗口内 drain 可能置位)
               if (isDraining()) throw new Error("gateway 正在重启 (draining), 暂不接受新消息; 请稍后重发");
+              acceptFiles();
               void manager
-                .chat(p.agentId, p.sessionId, p.message)
+                .chat(p.agentId, p.sessionId, p.message, undefined, { source })
                 .catch((err) => logger.warn("WsGateway", `Prompt failed: ${err}`));
               send(client, { id, result: { accepted: "immediate" } });
             }
@@ -363,7 +420,7 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
             if (isDraining()) {
               throw new Error("gateway 正在重启 (draining), 暂不接受新命令; 请稍后重试");
             }
-            const outcome = await tryCommand({
+            const outcome = p.files ? {handled:false, result:undefined} : await tryCommand({
               channel: "tui",
               channelInstanceId: "tui",
               peerId: p.sessionId,
@@ -407,7 +464,7 @@ async function handleClient(client: WebSocket, hub: SessionHub): Promise<void> {
               id,
               result: {
                 busy: manager.isBusy(p.agentId, p.sessionId),
-                queued: sessionQueues.get(`${p.agentId}:${p.sessionId}`)?.length ?? 0,
+                queued: (sessionQueues.get(`${p.agentId}:${p.sessionId}`)?.length ?? 0) + manager.waitingCount(`${p.agentId}:${p.sessionId}`),
               },
             });
             break;

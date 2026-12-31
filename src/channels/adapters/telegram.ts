@@ -83,9 +83,11 @@ export class TelegramChannelAdapter implements ChannelAdapter {
     logger.info("TelegramAdapter", `[${this.id}] Stopped`);
   }
 
-  public async sendMessage(peerId: string, content: string): Promise<void> {
+  public async sendMessage(peerId: string, content: string, context?: unknown): Promise<void> {
+    const thread = (context as { thread?: number } | undefined)?.thread;
     await this.callApi("sendMessage", {
       chat_id: peerId,
+      ...(thread ? { message_thread_id: thread } : {}),
       text: content,
       // 不带 parse_mode: markdownMode=plain, 内容原样可达
     });
@@ -203,6 +205,9 @@ export class TelegramChannelAdapter implements ChannelAdapter {
     const inbound: InboundMessage = {
       channelInstanceId: this.id,
       peerId: chatId,
+      ...(isGroup && Number.isSafeInteger(msg.message_thread_id) ? {
+        threadId: String(msg.message_thread_id), replyContext: { thread: msg.message_thread_id },
+      } : {}),
       senderName: msg.from?.first_name ?? msg.chat?.title,
       senderId: msg.from?.id != null ? String(msg.from.id) : undefined,
       content: String(msg.text ?? msg.caption ?? ""),

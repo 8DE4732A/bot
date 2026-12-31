@@ -1,3 +1,5 @@
+import { prepareFiles } from "../gateway/uploads.ts";
+import { imageLimits as deskLimits } from "@earendil-works/pi-durable/tools";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
@@ -161,6 +163,7 @@ interface ConvCache {
 
 /** 六期：chat() 的稳定在飞登记（取消不依赖 busyTurns 的会话键） */
 interface ActiveChat {
+  source?: ChatOptions["source"];
   key: string;
   agentId: string;
   sessionId: string;
@@ -180,6 +183,7 @@ interface ActiveChat {
 
 /** chat() 可选参数（六期：scheduler requestId / conversation 绑定） */
 export interface ChatOptions {
+  source?: "im" | "gateway" | "desktop";
   requestId?: string;
   conversationId?: string;
   /** 调度触发：activeChats 使用稳定 taskId 作为取消键 */
@@ -362,6 +366,7 @@ export class AgentManager {
    *  存引用而非二次查缓存——会话被 LRU 逐出后 cancel 仍可中止, R1 评审 M10) */
   private busyTurns = new Map<string, Conversation>();
   /** 六期：进入 chat 即注册的取消登记（含 chatLocked 之前/之后两个阶段） */
+  private readonly waitingChats = new Map<string, Set<ActiveChat>>();
   private activeChats = new Map<string, ActiveChat>();
   /** turn 事件监听 (SessionHub / 未来订阅方) */
   private turnListeners = new Set<TurnListener>();
@@ -1375,6 +1380,7 @@ export class AgentManager {
     });
     const entry: ActiveChat = {
       key: activeKey,
+      source: effectiveOptions.source,
       agentId,
       sessionId,
       controller: new AbortController(),
@@ -1384,26 +1390,48 @@ export class AgentManager {
       leaseFence: effectiveOptions.leaseFence,
       owner: effectiveOptions.owner,
     };
-    this.activeChats.set(activeKey, entry);
-
-    if (entry.controller.signal.aborted) {
-      entry.resolveDone();
-      this.activeChats.delete(activeKey);
-      throw new Error("Chat cancelled before start");
+    if (!this.activeChats.has(activeKey)) this.activeChats.set(activeKey, entry);
+    else {
+      const waiting = this.waitingChats.get(activeKey) ?? new Set<ActiveChat>();
+      if (waiting.size >= 16) throw new Error("Session queue full");
+      waiting.add(entry);
+      this.waitingChats.set(activeKey, waiting);
     }
 
-    const run = this.withSessionLock(`${agentId}:${sessionId}`, () =>
-      this.chatLocked(agentId, sessionId, userMessage, onChunk, effectiveOptions, entry),
-    );
-    return run.finally(() => {
-      entry.resolveDone();
-      if (this.activeChats.get(activeKey) === entry) this.activeChats.delete(activeKey);
+    return this.withSessionLock(`${agentId}:${sessionId}`, async () => {
+      const waiting = this.waitingChats.get(activeKey);
+      waiting?.delete(entry);
+      if (waiting?.size === 0) this.waitingChats.delete(activeKey);
+      this.activeChats.set(activeKey, entry);
+      try {
+        if (entry.controller.signal.aborted) throw new Error("Chat cancelled before start");
+        return await this.chatLocked(agentId, sessionId, userMessage, onChunk, effectiveOptions, entry);
+      } finally {
+        entry.resolveDone();
+        if (this.activeChats.get(activeKey) === entry) this.activeChats.delete(activeKey);
+      }
     });
   }
 
   /** 会话是否正在生成 (TUI busy 提示 / cancel / 命令 busyPolicy 判定) */
+  public waitingCount(key: string): number {
+    return this.waitingChats.get(key)?.size ?? 0;
+  }
+
+  public cancelWaiting(key: string): void {
+    for (const entry of this.waitingChats.get(key) ?? []) entry.controller.abort();
+    this.waitingChats.delete(key);
+  }
+
+  public isDesktopTurn(conversationId: string): boolean {
+    for (const entry of this.activeChats.values()) {
+      if (entry.source === "desktop" && String(entry.conv?.id) === conversationId) return true;
+    }
+    return false;
+  }
+
   public isBusy(agentId: string, sessionId: string): boolean {
-    return this.busyTurns.has(`${agentId}:${sessionId}`);
+    return this.busyTurns.has(`${agentId}:${sessionId}`) || this.activeChats.has(`${agentId}:${sessionId}`);
   }
 
   /** 全进程在飞生成数 + 手动压缩数 (gateway drain 协议的等待判据) */
@@ -1530,9 +1558,18 @@ export class AgentManager {
     activeChat?: ActiveChat,
   ): Promise<string> {
     const turnStartedAt = Date.now();
-    EventBus.getInstance().publish({ type: "chat.turn", agentId, sessionId, phase: "start" });
+    EventBus.getInstance().publish({ type: "chat.turn", agentId, sessionId, phase: "start", source: options?.source });
+    let files: Awaited<ReturnType<typeof prepareFiles>> | undefined;
     try {
+      if (options?.source === "desktop" && userMessage.startsWith("[desk:")) {
+        if (this.getWorkspaceConflicts().has(agentId)) throw Error("工作区冲突");
+        const model = this.store.getAgent(agentId)!.model;
+        files = await prepareFiles(agentId, sessionId, userMessage, deskLimits(this.getModel(model.provider, model.modelId)));
+        options = {...options, userContent: files.content};
+        userMessage = files.text;
+      }
       const answer = await this.chatTurn(agentId, sessionId, userMessage, onChunk, options, activeChat);
+      files?.complete();
       EventBus.getInstance().publish({
         type: "chat.turn",
         agentId,
@@ -1552,6 +1589,7 @@ export class AgentManager {
       });
       throw err;
     } finally {
+      files?.cleanup();
       this.busyTurns.delete(`${agentId}:${sessionId}`);
       // 删除/改配置请求可能在 turn 在飞时到达；最后一个 turn 收尾后再清代际缓存
       if (this.pendingPurge.has(agentId) && !this.hasBusyTurn(agentId)) {
@@ -1650,6 +1688,12 @@ export class AgentManager {
     }
 
     const turnId = crypto.randomUUID();
+    if (options?.source) {
+      this.store.recordAudit("chat.origin", {
+        turnId, conversationId: String(conv.id), source: options.source,
+        delivery: options.source === "im" ? "reply" : "client",
+      }, agentId);
+    }
     telemetry.beginTurn(String(conv.id), turnId);
     const turnStartedAt = Date.now();
     const usageBefore = await snapshotUsage(this.harness!, conv.id);
@@ -1675,7 +1719,7 @@ export class AgentManager {
     // 才写映射——terminal/web-playground/scheduler 的差异由存在性决定, 调用方
     // 无需 (也不可能传错) 重复编码渠道身份
     const channelInstanceId = sessionId.split(":")[0];
-    if (channelInstanceId !== INTERNAL_MAPPING_CHANNEL && this.store.getChannel(channelInstanceId)) {
+    if (options?.source !== "desktop" && channelInstanceId !== INTERNAL_MAPPING_CHANNEL && this.store.getChannel(channelInstanceId)) {
       this.store.saveSession({
         channelInstanceId,
         peerId: sessionId.slice(channelInstanceId.length + 1),

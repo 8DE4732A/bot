@@ -1,3 +1,4 @@
+import { inboundSession } from "./session-route.ts";
 import { DatabaseStore, type ChannelInstanceConfig } from "../config/database-store.ts";
 import { DatabaseManager } from "../database/index.ts";
 import { dirname } from "node:path";
@@ -368,11 +369,12 @@ export class ChannelManager implements ChannelDispatchRuntime {
 
     return AgentManager.getInstance().chat(
       agentId,
-      `${message.channelInstanceId}:${message.peerId}`,
+      inboundSession(message),
       visionPlan.text,
       onChunk,
       {
         ...(visionPlan.mode === "attach" ? { userContent: visionPlan.content } : {}),
+        source: "im",
         messageTime: message.receivedAt ?? Date.now(),
       },
     );
@@ -484,7 +486,7 @@ export class ChannelManager implements ChannelDispatchRuntime {
         if (replied) continue;
         useReply = false;
       }
-      await adapter.sendMessage(peerId, segment);
+      await adapter.sendMessage(peerId, segment, replyContext);
     }
 
     // 媒体在文本之后发送；单个失败不回滚已送达的文本

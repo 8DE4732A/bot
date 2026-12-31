@@ -1,3 +1,4 @@
+import { inboundSession } from "../channels/session-route.ts";
 import { ChannelManager } from "../channels/manager.ts";
 import { setSlashFastPath } from "../channels/runtime/dispatch.ts";
 import { DatabaseStore } from "../config/database-store.ts";
@@ -133,7 +134,7 @@ export async function handleInboundCommand(message: InboundMessageLike, content:
     channelInstanceId: message.channelInstanceId,
     peerId: message.peerId,
     agentId: bound.agentId,
-    sessionId: `${message.channelInstanceId}:${message.peerId}`,
+    sessionId: inboundSession(message),
     input: content,
   });
 
@@ -180,6 +181,9 @@ export function initCommandRouting(): void {
 }
 
 type InboundMessageLike = {
+  conversationType?: "direct" | "group";
+  senderId?: string;
+  threadId?: string;
   channelInstanceId: string;
   peerId: string;
   replyContext?: unknown;

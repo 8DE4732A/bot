@@ -1025,7 +1025,7 @@ export class DatabaseStore {
       const peerId = sessionId.slice(idx + 1);
       if (this.getChannel(channelInstanceId)) {
         const real = this.getSession(channelInstanceId, peerId);
-        if (real) return real;
+        if (real?.agentId === agentId) return real;
       }
     }
     return this.getSession("channel_session", `${agentId}:${sessionId}`);
@@ -2136,13 +2136,15 @@ export class DatabaseStore {
   // --- WS 排队消息持久化 (四期 §4.2 "受理即落库"; R2 评审 B6) ---
 
   /** 入队落库 (受理即持久), 返回行 id */
-  public enqueueQueuedPrompt(agentId: string, sessionId: string, message: string): number {
+  public enqueueQueuedPrompt(agentId: string, sessionId: string, message: string, source: "desktop" | "gateway" = "gateway", conversationId?: string): number {
     const result = this.db.run(
-      "INSERT INTO gateway_queued_prompts (agent_id, session_id, message, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO gateway_queued_prompts (agent_id, session_id, message, created_at, source, conversation_id) VALUES (?, ?, ?, ?, ?, ?)",
       agentId,
       sessionId,
       message,
       Date.now(),
+      source,
+      conversationId ?? null,
     );
     return Number(result.lastInsertRowid ?? 0);
   }
@@ -2163,11 +2165,13 @@ export class DatabaseStore {
   }
 
   /** 启动恢复: 上次进程残留的排队消息 (出队失败/崩溃遗留) */
-  public listQueuedPrompts(): { id: number; agentId: string; sessionId: string; message: string; createdAt: number }[] {
+  public listQueuedPrompts(): { conversationId?: string; source: "desktop" | "gateway"; id: number; agentId: string; sessionId: string; message: string; createdAt: number }[] {
     return this.db
       .query<any>("SELECT * FROM gateway_queued_prompts ORDER BY id ASC")
       .map((r) => ({
         id: r.id,
+        ...(r.conversation_id ? { conversationId: r.conversation_id } : {}),
+        source: r.source === "desktop" ? "desktop" : "gateway",
         agentId: r.agent_id,
         sessionId: r.session_id,
         message: r.message,
