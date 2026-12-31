@@ -36,6 +36,16 @@ fn request(stream: &mut UnixStream, verb: &str) -> Option<Value> {
     response["ok"].as_bool()?.then(|| response["data"].clone())
 }
 
+fn web_port(status: &Value) -> Option<u16> {
+    let v = &status["webPort"];
+    let port = if let Some(text) = v.as_str() {
+        text.parse().ok()?
+    } else {
+        u16::try_from(v.as_u64()?).ok()?
+    };
+    (port != 0).then_some(port)
+}
+
 fn probe(root: &Path) -> Option<(UnixStream, Value)> {
     let mut stream = UnixStream::connect(root.join(".bot/gateway.sock")).ok()?;
     let status = request(&mut stream, "status")?;
@@ -47,6 +57,7 @@ fn probe(root: &Path) -> Option<(UnixStream, Value)> {
     {
         return None;
     }
+    web_port(&status)?;
     Some((stream, status))
 }
 
@@ -153,7 +164,7 @@ fn action(app: &AppHandle, id: &str) -> Option<()> {
         });
     }
     let (_, status) = live?;
-    let port = u16::try_from(status["webPort"].as_u64()?).ok()?;
+    let port = web_port(&status)?;
     let url: tauri::Url = format!("http://127.0.0.1:{port}/#/chat").parse().ok()?;
     if let Some(window) = app.get_webview_window("desk") {
         window.show().ok()?;
@@ -168,6 +179,11 @@ fn action(app: &AppHandle, id: &str) -> Option<()> {
     let window = WebviewWindowBuilder::new(app, "desk", WebviewUrl::External(url))
         .title("Bot Workbench")
         .inner_size(1240., 840.)
+        .on_page_load(|_, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                eprintln!("Workbench page loaded");
+            }
+        })
         .on_navigation(move |dest| dest.origin() == origin)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()

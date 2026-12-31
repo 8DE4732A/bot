@@ -70,9 +70,10 @@ jobs:
           gateway=$!
           trap 'kill "$gateway" || true' EXIT
           curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18371/ -o /dev/null
-          "$app/Contents/MacOS/bot-desktop" &
+          "$app/Contents/MacOS/bot-desktop" 2>desktop.log &
           desktop=$!
-          sleep 8
+          for i in {1..30}; do grep -q "Workbench page loaded" desktop.log && break; sleep 1; done
+          grep -q "Workbench page loaded" desktop.log
           kill -0 "$desktop"
           kill "$desktop"
           curl -fsS http://127.0.0.1:18371/ -o /dev/null

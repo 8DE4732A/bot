@@ -25,6 +25,7 @@ export interface InboundMessage {
   senderName?: string;
   /** 真实发送者的不可变 id（群聊时与 peerId 不同；访问策略/审计用） */
   senderId?: string;
+  threadId?: string;
   content: string;
   /** 平台事件时间（毫秒）；缺省由管道收到时补 Date.now() */
   receivedAt?: number;
@@ -82,7 +83,7 @@ export interface ChannelAdapter {
   readonly name: string;
   start(): Promise<void>;
   stop(): Promise<void>;
-  sendMessage(peerId: string, content: string): Promise<void>;
+  sendMessage(peerId: string, content: string, replyContext?: unknown): Promise<void>;
   /**
    * 被动回复窗口内发送 (携带 replyContext)。无窗口机制、超窗或发送失败
    * 返回 false——网关回退 sendMessage (主动发送)。平台窗口差异留在 adapter 内。

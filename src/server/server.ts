@@ -1,3 +1,4 @@
+import { groupScope } from "../channels/session-route.ts";
 import { destination } from "../gateway/workbench.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import QRCode from "qrcode";
@@ -502,7 +503,11 @@ export class AdminWebServer {
         const injected = `<script>window.__BOT_TOKEN__=${JSON.stringify(this.authToken)};</script></head>`;
         html = html.includes("</head>") ? html.replace("</head>", injected) : html + injected;
       }
-      send(index.mime, "no-cache", html);
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'");
+      send(index.mime, "no-store", html);
       return true;
     }
 
@@ -1862,8 +1867,9 @@ export class AdminWebServer {
           const { agentId, sessionId } = route;
           const mapping = this.store.getSession("channel_session", agentId + ":" + sessionId);
           if (String(mapping?.conversationId) !== id) return row;
-          return { ...row, sessionId, busy: manager.isBusy(agentId, sessionId),
-            online: !!ChannelManager.getInstance().getAdapter(row.channelInstanceId),
+          const scope = groupScope(sessionId);
+          return { ...row, ...scope, sessionId, busy: manager.isBusy(agentId, sessionId),
+            online: !!ChannelManager.getInstance().getAdapter(scope?.channelInstanceId ?? row.channelInstanceId),
             deliverable: !!destination(this.store, agentId, sessionId, id) };
         }));
         return;

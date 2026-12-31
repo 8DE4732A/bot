@@ -180,6 +180,7 @@ interface ActiveChat {
 
 /** chat() 可选参数（六期：scheduler requestId / conversation 绑定） */
 export interface ChatOptions {
+  source?: "im" | "gateway";
   requestId?: string;
   conversationId?: string;
   /** 调度触发：activeChats 使用稳定 taskId 作为取消键 */
@@ -1400,7 +1401,7 @@ export class AgentManager {
 
   /** 会话是否正在生成 (TUI busy 提示 / cancel / 命令 busyPolicy 判定) */
   public isBusy(agentId: string, sessionId: string): boolean {
-    return this.busyTurns.has(`${agentId}:${sessionId}`);
+    return this.busyTurns.has(`${agentId}:${sessionId}`) || this.activeChats.has(`${agentId}:${sessionId}`);
   }
 
   /** 全进程在飞生成数 + 手动压缩数 (gateway drain 协议的等待判据) */
@@ -1527,7 +1528,7 @@ export class AgentManager {
     activeChat?: ActiveChat,
   ): Promise<string> {
     const turnStartedAt = Date.now();
-    EventBus.getInstance().publish({ type: "chat.turn", agentId, sessionId, phase: "start" });
+    EventBus.getInstance().publish({ type: "chat.turn", agentId, sessionId, phase: "start", source: options?.source });
     try {
       const answer = await this.chatTurn(agentId, sessionId, userMessage, onChunk, options, activeChat);
       EventBus.getInstance().publish({

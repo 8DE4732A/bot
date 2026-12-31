@@ -93,7 +93,7 @@ export class SessionHub {
         const kind: SessionEventKind = e.phase === "start" ? "turn_start" : "turn_end";
         this.record(e.agentId, e.sessionId, {
           kind,
-          data: { phase: e.phase, durationMs: e.durationMs, error: e.error },
+          data: { source: e.source, phase: e.phase, durationMs: e.durationMs, error: e.error },
         } as any);
       } else if (e.type === "scheduler.completed") {
         // platform 事件 fanout 到该 Agent 的**全部**会话环 (R1 评审 B5/M11:

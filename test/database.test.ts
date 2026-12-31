@@ -173,11 +173,19 @@ describe("Database & Store", () => {
     d.run("CREATE TABLE t(x INTEGER)");
     d.exec("BEGIN IMMEDIATE");
     d.run("INSERT INTO t VALUES (1)");
-    linkSync(p, `${p}.link`);
-    // 先把底层连接推入 disk I/O error 状态（绕过 manager 的恢复逻辑）
-    expect(() => (d.getRawDatabase() as any).exec("COMMIT")).toThrow();
-    // 事务内 IO 错误：重开连接，不在新连接上重放失败语句
-    expect(() => d.run("INSERT INTO t VALUES (2)")).toThrow();
+    // SQLite builds differ on whether a hard link invalidates COMMIT.
+    // Inject a single IOERR into the real transaction and allow any retry to succeed.
+    const original = (d as any).prepare.bind(d);
+    let attempts = 0;
+    (d as any).prepare = (sql: string) => {
+      if (sql === "INSERT INTO t VALUES (2)" && ++attempts === 1) {
+        throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR" });
+      }
+      return original(sql);
+    };
+    expect(() => d.run("INSERT INTO t VALUES (2)")).toThrow("disk I/O error");
+    expect(attempts).toBe(1);
+    expect((d.getRawDatabase() as any).isTransaction).toBe(false);
     // 关键断言：失败的第二条写入没有被透明重放到新连接
     expect(d.query<{ x: number }>("SELECT x FROM t").map((r) => r.x)).not.toContain(2);
     d.close();

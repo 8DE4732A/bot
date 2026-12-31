@@ -340,6 +340,8 @@ export interface SessionRow {
   busy?: boolean;
   online?: boolean;
   deliverable?: boolean;
+  threadId?: string;
+  senderId?: string;
   channelInstanceId: string;
   peerId: string;
   agentId: string;

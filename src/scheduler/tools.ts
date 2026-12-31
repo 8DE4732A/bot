@@ -1,3 +1,4 @@
+import { groupScope } from "../channels/session-route.ts";
 import { randomBytes } from "node:crypto";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -143,6 +144,9 @@ const createTaskTool = defineTool({
     const now = Date.now();
     // 通知目标 = 创建任务的会话所在渠道 (渠道层寻址, 会话重置不影响投递)
     const originSession = store.getSessionByConversation(String(api.conversationId));
+    const internal = originSession?.channelInstanceId === "channel_session";
+    const group = internal && originSession.peerId.startsWith(agentId + ":")
+      ? groupScope(originSession.peerId.slice(agentId.length + 1)) : undefined;
     let task: ScheduledTaskDefinition = {
       id: `task-${now.toString(36)}-${randomBytes(3).toString("hex")}`,
       agentId,
@@ -150,9 +154,9 @@ const createTaskTool = defineTool({
       prompt: args.prompt,
       ...buildScheduleFields(args.scheduleType, args.runAt, args.intervalSeconds, args.cronExpr),
       enabled: args.enabled !== false,
-      notifyChannelInstanceId: originSession?.channelInstanceId,
-      notifyPeerId: originSession?.peerId,
-      notifyEnabled: args.notifyEnabled !== false,
+      notifyChannelInstanceId: group?.channelInstanceId ?? originSession?.channelInstanceId,
+      notifyPeerId: group?.peerId ?? originSession?.peerId,
+      notifyEnabled: !group?.threadId && !originSession?.peerId.startsWith(agentId + ":local:") && args.notifyEnabled !== false,
       runCount: 0,
       durableState: "pending",
       scheduleVersion: 0,

@@ -305,6 +305,7 @@ async function runPlatform(
 
   // 3e. Gateway 控制套接字 (§3.3): 可连接 + 合法 identify 应答 = liveness
   const isSupervised = opts.supervised;
+  let listening = false;
   const controlServer = await startControlSocket(
     instance.socketFile,
     makeControlHandlers({
@@ -330,7 +331,7 @@ async function runPlatform(
         type: a.type,
         name: a.name,
       })),
-      webEndpoint: () => webEndpoint,
+      webEndpoint: () => listening ? webEndpoint : { ...webEndpoint, port: 0 },
     }),
   ).catch((err) => {
     // lock 已保证互斥, bind 失败只剩文件系统异常等真实错误
@@ -353,6 +354,7 @@ async function runPlatform(
   await channelManager.startAll();
   try {
     webEndpoint.port = await webServer.start();
+    listening = true;
     setRuntimeWebEndpoint(webEndpoint);
   } catch (err) {
     // 端口占用等 = 致命配置错 (§3.2): supervised 下 exit 78 + 标记,

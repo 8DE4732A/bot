@@ -5,7 +5,7 @@ import type { SessionHistory, SessionRow } from "../types";
 import { Timeline } from "./SessionsView";
 
 type Route = { agentId: string; sessionId: string };
-type Frame = { seq: number; kind: string; data: { delta?: string; name?: string; status?: string; text?: string; error?: string } };
+type Frame = { seq: number; kind: string; data: { delta?: string; name?: string; status?: string; source?: string; text?: string; error?: string } };
 
 function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
   const { agentId, sessionId } = route;
@@ -47,6 +47,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
         if (e.kind === "turn_start") {
           running = true;
           setBusy(true);
+          if (e.data.source) setNotice("本轮来源 · " + e.data.source);
           setLive("");
         } else if (e.kind === "turn_end") {
           running = false;
@@ -65,6 +66,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
         if (stopped) return;
         const { id, method, params, result, error } = JSON.parse(data);
         if (id === "submit") setPending(false);
+        if (id === "cancel") rpc("session.status");
         if (error) return setNotice(String(error));
         if (method === "event") accept(params, false);
         if (id === "session.attach") {
@@ -77,7 +79,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
         }
         if (id === "session.status") {
           setQueued(result.queued);
-          setBusy(result.busy);
+          setBusy(running || result.busy);
         }
         if (id === "submit") {
           setDraft("");
@@ -156,7 +158,7 @@ export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
             <button className="btn btn--secondary btn--sm" onClick={() => setChoice({ agentId: agent.id, sessionId: "local:" + crypto.randomUUID() })}>＋ 本地</button></div>
           {rows.filter(r => r.agentId === agent.id && r.sessionId && r.sessionId.toLowerCase().includes(query.toLowerCase())).map(r =>
             <button key={r.conversationId} className={"session-row" + (row === r ? " is-active" : "")} onClick={() => setChoice({ agentId: r.agentId, sessionId: r.sessionId! })}>
-              <span className="session-row__main"><span className="session-row__peer">{r.peerId}</span>
+              <span className="session-row__main"><span className="session-row__peer">{r.peerId} {r.senderId && "· " + r.senderId} {r.threadId && " · 话题 " + r.threadId}</span>
                 <span className="session-row__meta">{r.channelInstanceId} {r.online && "· 已加载"} {r.busy && "· 运行中"}</span></span>
             </button>)}
         </div>)}

@@ -77,7 +77,7 @@ function installQueueDriver(store: DatabaseStore): void {
   }
   EventBus.getInstance().subscribe((e) => {
     if (e.type !== "chat.turn" || e.phase === "start") return;
-    void dispatchQueueFor(`${e.agentId}:${e.sessionId}`);
+    setTimeout(() => void dispatchQueueFor(`${e.agentId}:${e.sessionId}`), 0);
   });
   // 周期轮询自驱动兜底 (R4 评审 B2/R3-B5): durable 恢复任务不发布 chat.turn,
   // 纯事件驱动会漏投——5s 轮询扫描全部队列, 对可用会话出队。inspect 结果
@@ -131,6 +131,7 @@ async function dispatchQueueFor(key: string, sharedDurable?: number): Promise<vo
   void manager
     .chat(head.agentId, head.sessionId, head.message, undefined, {
       messageTime: head.createdAt,
+      source: "gateway",
     })
     .then(() => {
       // 投递成功删持久化行 (失败保留, 重启后恢复重投)
@@ -345,7 +346,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               if (mode === "interrupt") {
                 await manager.abortSession(p.agentId, p.sessionId);
                 void manager
-                  .chat(p.agentId, p.sessionId, p.message)
+                  .chat(p.agentId, p.sessionId, p.message, undefined, { source: "gateway" })
                   .catch((err) => logger.warn("WsGateway", `Interrupt-submit failed: ${err}`));
                 send(client, { id, result: { accepted: "interrupt" } });
               } else {
@@ -371,7 +372,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               // 微任务窗口内 drain 可能置位)
               if (isDraining()) throw new Error("gateway 正在重启 (draining), 暂不接受新消息; 请稍后重发");
               void manager
-                .chat(p.agentId, p.sessionId, p.message)
+                .chat(p.agentId, p.sessionId, p.message, undefined, { source: "gateway" })
                 .catch((err) => logger.warn("WsGateway", `Prompt failed: ${err}`));
               send(client, { id, result: { accepted: "immediate" } });
             }

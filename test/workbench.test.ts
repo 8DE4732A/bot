@@ -19,3 +19,15 @@ test("desktop delivery requires both mappings and current binding, preserving pe
   channel.enabled = false;
   expect(resolve()).toBeUndefined();
 });
+
+import { inboundSession, groupScope } from "../src/channels/session-route.ts";
+
+test("commands, coalescing and turns share a collision-free group scope", () => {
+  const message = { channelInstanceId: "tg", peerId: "g:1", senderId: "s", threadId: "42", conversationType: "group" as const };
+  const route = inboundSession(message);
+  expect(groupScope(route)).toMatchObject({ peerId: "g:1", senderId: "s", threadId: "42" });
+  expect(inboundSession({ ...message, senderId: "s:2" })).not.toBe(route);
+  expect(inboundSession({ ...message, threadId: "41" })).not.toBe(route);
+  expect(inboundSession({ ...message, conversationType: "direct" })).toBe("tg:g:1");
+  expect(() => inboundSession({ ...message, senderId: undefined })).toThrow();
+});
