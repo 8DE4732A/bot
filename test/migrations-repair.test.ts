@@ -29,7 +29,7 @@ describe("migrations: schema version ahead of build", () => {
     ]) {
       expect(tables.has(table)).toBe(true);
     }
-    expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(8);
+    expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(9);
     db.close();
   });
 });
@@ -46,6 +46,25 @@ test("v7 queued prompts survive upgrade and inherit the legacy source", () => {
   `);
   runMigrations(db);
   runMigrations(db);
-  expect(db.prepare("SELECT * FROM gateway_queued_prompts").get()).toMatchObject({ id: 41, message: "waiting", source: "gateway" });
+  expect(db.prepare("SELECT * FROM gateway_queued_prompts").get()).toMatchObject({ id: 41, message: "waiting", source: "gateway", conversation_id: null });
+  db.close();
+});
+
+test("v8 desktop queue preserves old rows, stores selected conversation on new rows", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE system_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    INSERT INTO system_config VALUES ('bootstrapped', 'true', 0);
+    CREATE TABLE model_metadata (id TEXT);
+    CREATE TABLE gateway_queued_prompts (id INTEGER PRIMARY KEY, message TEXT, source TEXT);
+    INSERT INTO gateway_queued_prompts VALUES (1, 'old', 'desktop');
+    PRAGMA user_version = 8;
+  `);
+  runMigrations(db);
+  db.exec("INSERT INTO gateway_queued_prompts VALUES (2, 'new', 'desktop', '42')");
+  runMigrations(db);
+  expect(db.prepare("SELECT conversation_id FROM gateway_queued_prompts ORDER BY id").all()).toEqual([
+    { conversation_id: null }, { conversation_id: "42" },
+  ]);
   db.close();
 });

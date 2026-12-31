@@ -55,6 +55,12 @@ async function main() {
   const command = firstPositional || "start";
   const sub = command === "gateway" ? (args.find((a, i) => i > args.indexOf("gateway") && !a.startsWith("-")) || "help") : undefined;
 
+  // bot --version / bot version: 版本随构建注入 (git tag 单一真相源)
+  if (command === "version" || args.includes("--version")) {
+    console.log(BOT_VERSION);
+    process.exit(0);
+  }
+
   // Ensure .bot layout under current working directory
   const cwd = process.cwd();
   const paths = ensureBotDirectories(cwd);
@@ -63,12 +69,6 @@ async function main() {
   // Initialize SQLite database
   const db = DatabaseManager.getInstance(paths.dbFile);
   const store = new DatabaseStore(db);
-
-  // bot --version / bot version: 版本随构建注入 (git tag 单一真相源)
-  if (command === "version" || args.includes("--version")) {
-    console.log(BOT_VERSION);
-    process.exit(0);
-  }
 
   // ── gateway 生命周期命令族 (四期 M1): 不启动平台组件, 只操作服务/探测 ──
   if (command === "gateway" && sub !== "start") {

@@ -440,6 +440,7 @@ export function renderStatusReport(report: GatewayStatusReport): string {
 // ── WS 排队消息 (ws-gateway 共享; 队列机制见该文件注释) ──
 
 export interface QueuedPrompt {
+  conversationId?: string;
   source?: "desktop" | "gateway";
   /** 持久化行 id (R2 评审 B6: 受理即落库, 出队/清空时删行) */
   dbId?: number;

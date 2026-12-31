@@ -1,11 +1,14 @@
-name: Desktop preview
+name: Verify CLI and desktop
 on:
-  push:
-    branches: [feature/desktop-workbench]
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 permissions:
   contents: read
-  actions: read
+env:
+  VERSION: ${{ inputs.version }}
 jobs:
   headless:
     strategy:
@@ -43,28 +46,13 @@ jobs:
         with:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
-      - name: Compare previous preview signatures (diagnostic until artifact expiry)
-        uses: actions/download-artifact@v4
-        id: previous
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52888950151
-          name: Bot-${{ matrix.target }}
-          path: ${{ runner.temp }}/previous
-      - name: Inspect old ZIP without executing it
-        if: steps.previous.outcome == 'success'
-        run: |
-          cd "$RUNNER_TEMP/previous"
-          ditto -x -k Bot.app.zip extracted
-          app="extracted/Bot Workbench.app"
-          for item in "$app/Contents/MacOS/bot" "$app/Contents/MacOS/bot-desktop" "$app"; do
-            echo "Previous preview $item"
-            codesign --verify --deep --strict --verbose=2 "$item" || echo "Previous verification failed for $item"
-          done
       - name: Compile native sidecar
         run: |
-          bun run build:binary
+          bun run scripts/build-release.ts
+          cpu=$(node -p process.arch)
+          mkdir -p bin
+          cp "dist/release/darwin-$cpu/bot" bin/bot
+          test "$(bin/bot --version)" = "$VERSION"
           mkdir -p desktop/binaries
           cp bin/bot desktop/binaries/bot-${{ matrix.target }}
       - name: Build native app
@@ -73,7 +61,9 @@ jobs:
           rustup default stable
           bunx @tauri-apps/cli@2.9.6 icon assets/icon.svg
           cargo metadata --locked --format-version 1 >/dev/null
-          bunx @tauri-apps/cli@2.9.6 build --ci --bundles app
+          bunx @tauri-apps/cli@2.9.6 build --ci --bundles app --config "$(printf '{"version":"%s"}' "$VERSION")"
+          app="target/release/bundle/macos/Bot Workbench.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
       - name: Ad-hoc sign and verify mounted DMG and extracted ZIP
         id: package
         working-directory: desktop

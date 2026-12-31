@@ -1,0 +1,47 @@
+# One-time release of PR #1. Future releases use standard git push origin vX.Y.Z.
+name: Tag approved workbench merge
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/tag-workbench.yml]
+permissions:
+  contents: write
+  pull-requests: read
+  actions: write
+jobs:
+  tag:
+    if: github.event.before == '858078e20686b6a377dc50c7d68b0f487bff634a'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify main, merge parents, PR tree and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = "${{ github.event.before }}"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')"
+          test "$(node -p 'require("./package.json").version')" = 0.12.0
+          gh api "$repo/pulls/1" > "$RUNNER_TEMP/pr.json"
+          jq -e --arg merge "$GITHUB_SHA" --arg head "$(git rev-parse HEAD^2)" '
+            .merged and .merge_commit_sha==$merge and .base.ref=="main" and
+            .head.sha==$head and .head.ref=="feature/desktop-workbench"
+          ' "$RUNNER_TEMP/pr.json"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --paginate "$repo/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq v0.12.0 "$RUNNER_TEMP/releases"; then exit 1; fi
+          git ls-remote --tags origin refs/tags/v0.12.0 > "$RUNNER_TEMP/tag"
+          test ! -s "$RUNNER_TEMP/tag"
+          git tag v0.12.0 "$GITHUB_SHA"
+          git push origin refs/tags/v0.12.0
+      # GITHUB_TOKEN pushes do not recursively fire push workflows.
+      - name: Start Release on the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git ls-remote --tags origin refs/tags/v0.12.0 | cut -f1)" = "$GITHUB_SHA"
+          gh workflow run release.yml --ref v0.12.0

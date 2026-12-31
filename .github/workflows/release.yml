@@ -1,66 +1,132 @@
-# 发布流水线 (0.1.0 起): tag 触发 → 四平台交叉编译 → GitHub Release
-#
-# 触发: git tag v0.1.0 && git push origin v0.1.0
-#
-# 单 job 构建全部平台：bun --compile 的 --target 本身就能在 linux-x64 上交叉
-# 编译四个平台，四平台 matrix 会把 --all 重复跑四遍，并放大 setup-bun 下载
-# 资源的瞬时 504 风险。
-
 name: Release
-
 on:
   push:
-    tags:
-      - "v*"
-
+    tags: ["v*"]
+    branches: [feature/desktop-workbench]
+  workflow_dispatch:
 permissions:
-  contents: write # GitHub Release 上传
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build & Release
+  version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - id: check
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(node -p 'require("./package.json").version')
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  verify:
+    needs: version
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  cli:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          # 固定版本而不是 latest：latest 解析到的 1.4.4 资源曾在 GitHub
-          # Releases CDN 稳定 504；1.4.3 可直接复现构建。
           bun-version: 1.4.3
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      # tag 是版本单一真相源: 构建前把 runner 内 checkout 的 package.json
-      # 同步到 tag 版本（不提交），因此发版无需手动改 package.json。
-      - name: Sync package version from tag
-        run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package.json","utf8")); p.version=process.argv[1]; fs.writeFileSync("package.json", JSON.stringify(p,null,2)+"\n")' "$TAG_VERSION"
-          node -p '"package.json version -> " + require("./package.json").version'
-
-      # 四平台交叉编译全在 ubuntu 完成; 版本经 --define 注入二进制
-      # (bot --version / gateway identify 可见)。
-      - name: Build release artifacts
-        env:
-          VERSION: ${{ github.ref_name }}
-        run: |
-          VERSION="${VERSION#v}" bun run scripts/build-release.ts --all
-
-      - name: Stage binaries
-        run: |
-          mkdir -p dist
-          # dist/release/<platform>/bot → dist/bot-<platform>.tar.gz
-          for dir in dist/release/*/; do
-            platform=$(basename "$dir")
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/build-release.ts --all
+      - run: |
+          mkdir cli
+          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            dir="dist/release/$platform"
             chmod +x "$dir/bot"
-            tar -czf "dist/bot-${platform}.tar.gz" -C "$dir" bot
+            file "$dir/bot"
+            tar -czf "cli/bot-$platform.tar.gz" -C "$dir" bot
           done
-          ls -la dist/
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          tar xzf cli/bot-linux-x64.tar.gz
+          test "$(./bot --version)" = "$VERSION"
+          (cd cli && sha256sum *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
         with:
-          files: dist/*.tar.gz
-          generate_release_notes: true
+          name: CLI
+          path: cli/
+          if-no-files-found: error
+
+  assemble:
+    needs: [verify, cli]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CLI
+          path: input
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Bot-*
+          path: input
+      - run: |
+          mkdir assets
+          (cd input/CLI && sha256sum -c SHA256SUMS)
+          cp input/CLI/*.tar.gz assets/
+          for arch in arm64 x86_64; do
+            target=$arch
+            if [[ $arch == arm64 ]]; then target=aarch64; fi
+            dir="input/Bot-$target-apple-darwin"
+            (cd "$dir" && sha256sum -c SHA256SUMS)
+            cp "$dir/Bot-$arch.dmg" assets/
+            cp "$dir/Bot.app.zip" "assets/Bot-$arch.app.zip"
+          done
+          cd assets
+          for f in bot-{linux,darwin}-{arm64,x64}.tar.gz Bot-{arm64,x86_64}.{app.zip,dmg}; do test -s "$f"; done
+          test "$(ls | wc -l)" -eq 8
+          sha256sum * | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: assets/
+          compression-level: 0
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: assemble
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - name: Publish only after all nine uploaded assets match
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          (cd assets && sha256sum -c SHA256SUMS)
+          test "$(ls assets | wc -l)" -eq 9
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > existing
+          if grep -Fxq "$tag" existing; then echo "Release exists"; exit 1; fi
+          notes='CLI / VPS: bot-*.tar.gz. Bot Workbench for macOS: arm64 (Apple Silicon), x86_64 (Intel), DMG or ZIP. Ad-hoc signed only, no Developer ID or Apple notarization. Verify SHA256SUMS before installing. Back up .bot, let running tasks finish and stop the old Gateway before switching. Select the same workspace. Desktop attachments use the selected agent workspace. No Windows desktop build.'
+          gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes --notes "$notes" assets/*
+          draft=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft) | [.tag_name,.id] | @tsv' | awk -v t="$tag" '$1==t {print $2}')
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$draft/assets" --jq '.[] | [.digest,.name] | @tsv' | sort > actual
+          (cd assets && sha256sum * | awk '{print "sha256:"$1 "\t" $2}' | sort) > expected
+          diff -u expected actual
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh api -X PATCH "repos/$GH_REPO/releases/$draft" -F draft=false --jq .html_url
+          gh release view "$tag" --json isDraft,tagName,url,assets --jq '{isDraft,tagName,url,count:(.assets|length)}'

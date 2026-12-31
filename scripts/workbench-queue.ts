@@ -1,6 +1,6 @@
 // Run each stage in its own process and directory supplied by the offline suite.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync, readFileSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DatabaseStore } from "../src/config/database-store.ts";
 import { AdminWebServer } from "../src/server/server.ts";
@@ -51,6 +51,9 @@ if (process.argv[2] === "write") {
   assert.throws(() => save(agent, session, [id, id]));
   save(agent, session);
   assert.throws(() => save(agent, session));
+  for (let i = 0; i < 16; i++)
+    assert.equal((await upload("fixture")).status, 200);
+  assert.equal((await upload("fixture")).status, 400);
   process.exit(0);
 }
 const [head] = store.listQueuedPrompts();
@@ -67,3 +70,12 @@ assert.ok(read.ok);
 assert.equal(read.value, "hello sandbox");
 turn.cleanup();
 assert.ok(!existsSync(file));
+
+const second = await prepareFiles(agent, session, head.message);
+const path = second.text.split("\n").at(-1)!;
+renameSync(path, path + ".saved");
+writeFileSync(path, "replacement");
+second.complete();
+second.cleanup();
+assert.equal(readFileSync(path, "utf8"), "replacement");
+await assert.rejects(prepareFiles(agent, session, head.message));

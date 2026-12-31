@@ -41,8 +41,8 @@ test("mock IM and authenticated workbench share replay, only explicit text is de
     return "answer";
   };
   let ws: WebSocket | undefined;
-  async function open() {
-    const socket = new WebSocket("ws://127.0.0.1:" + port + "/api/gateway/ws", ["bot.v1", token]);
+  async function open(desktop = true) {
+    const socket = new WebSocket("ws://127.0.0.1:" + port + "/api/gateway/ws" + (desktop ? "" : "?token=" + token), desktop ? ["bot.v1", token] : []);
     await new Promise<void>((resolve, reject) => {
       socket.onopen = () => resolve();
       socket.onerror = () => reject(new Error("handshake"));
@@ -59,8 +59,13 @@ test("mock IM and authenticated workbench share replay, only explicit text is de
     });
   }
   try {
+    ws = await open(false);
+    await rpc("session.attach");
+    expect((await rpc("desktop.deliver", { message: "wrong transport" })).error).toBeTruthy();
+    ws.close();
     ws = await open();
     await rpc("session.attach");
+    expect((await rpc("desktop.deliver", { message: "private", files: ["invalid"] })).error).toBeTruthy();
     expect((await rpc("prompt.submit", { message: "private" })).result.accepted).toBe("immediate");
     expect(sent).toEqual([]);
     ws.close();

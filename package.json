@@ -1,6 +1,6 @@
 {
   "name": "bot",
-  "version": "0.2.0",
+  "version": "0.12.0",
   "description": "基于 pi-durable 的多 Agent 沙盒对话网关 (终端 TUI / IM 渠道 / Web 管理台 / 定时任务)",
   "type": "module",
   "license": "UNLICENSED",

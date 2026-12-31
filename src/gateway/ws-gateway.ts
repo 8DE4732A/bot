@@ -60,6 +60,7 @@ function installQueueDriver(store: DatabaseStore): void {
       queue.push({
         dbId: row.id,
         source: row.source,
+        conversationId: row.conversationId,
         agentId: row.agentId,
         sessionId: row.sessionId,
         message: row.message,
@@ -130,6 +131,14 @@ async function dispatchQueueFor(key: string, sharedDurable?: number): Promise<vo
   if ((manager.isBusy(head.agentId, head.sessionId)) || durable > 0) return;
   fresh.shift();
   if (fresh.length === 0) sessionQueues.delete(key);
+  if (head.source === "desktop" && head.conversationId) {
+    const mapping = queueStore!.getSession("channel_session", key);
+    if (!mapping || mapping.agentId !== head.agentId || String(mapping.conversationId) !== head.conversationId) {
+      if (head.dbId) queueStore!.deleteQueuedPrompt(head.dbId);
+      logger.warn("WsGateway", "Discarded queued desktop prompt after conversation changed");
+      return;
+    }
+  }
   logger.debug("WsGateway", `Queued prompt dispatched for ${key} (${fresh.length} remaining)`);
   void manager
     .chat(head.agentId, head.sessionId, head.message, undefined, {
@@ -302,7 +311,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
           }
           case "desktop.deliver": {
             const { agentId, sessionId, conversationId, message } = p;
-            if (!authTokenForDelivery || !agentId || !sessionId || !conversationId ||
+            if (source !== "desktop" || !authTokenForDelivery || !agentId || !sessionId || !conversationId ||
                 !attached.has(agentId + ":" + sessionId) || typeof message !== "string" ||
                 !message.trim() || message.length > 4000 || isDraining()) throw new Error("禁止投递");
             const row = destination(queueStore!, agentId, sessionId, conversationId);
@@ -358,7 +367,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               let id = 0;
               const accept = (msg: string) => {
                 p.message = msg;
-                if (queue) id = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, msg, source);
+                if (queue) id = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, msg, source, source === "desktop" ? p.conversationId : undefined);
               };
               if (p.files) commitFiles(p.agentId!, p.sessionId!, p.conversationId, p.files, p.message!, accept);
               else accept(p.message!);
@@ -383,6 +392,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
                 const dbId = acceptFiles(true);
                 queue.push({
                   dbId,
+                  conversationId: source === "desktop" ? p.conversationId : undefined,
                   source,
                   agentId: p.agentId!,
                   sessionId: p.sessionId!,

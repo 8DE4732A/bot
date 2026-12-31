@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync, unlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  writeFileSync,
+  unlinkSync,
+  openSync,
+  closeSync,
+  fstatSync,
+  lstatSync,
+} from "node:fs";
 import { resolve, join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseManager } from "../database/index.ts";
@@ -70,6 +79,7 @@ export function validateFile(name: string, mime: string, b: Buffer) {
     b.length > 8 * MB
   )
     throw Error("文件名或大小不符合要求（最大 8 MiB）");
+  if (name === "." || name === "..") throw Error("文件名无效");
   const img = sniffImageMime(b);
   if (img) {
     const size = imagePixelSize(b, img);
@@ -126,6 +136,8 @@ export async function filesApi(
     return;
   }
   if (req.method !== "POST" || inflight >= 6) throw Error("暂时无法上传");
+  if (Number(req.headers["content-length"]) > 8 * MB)
+    throw Error("文件超过 8 MiB");
   inflight++;
   try {
     const parts: Buffer[] = [];
@@ -141,6 +153,19 @@ export async function filesApi(
     validateFile(name, mime, b);
     const id = randomUUID();
     db.transaction(() => {
+      if (
+        scope(get("agentId"), get("sessionId"), get("conversationId")) !== key
+      )
+        throw Error("上传期间工作区已变化");
+      if (
+        db.queryOne(
+          "SELECT count(*) n FROM desk_files WHERE scope=? AND batch IS NULL",
+          key,
+        ).n >= 16
+      )
+        throw Error("待发送附件过多，请先移除旧附件");
+      if (db.queryOne("SELECT count(*) n FROM desk_files").n >= 16384)
+        throw Error("附件数量已达上限");
       if (
         db.queryOne("SELECT sum(length(data)) n FROM desk_files").n + b.length >
         512 * MB
@@ -192,6 +217,8 @@ export function commitFiles(
   db.transaction(() => {
     const seen = new Set<string>();
     for (const id of ids) {
+      if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id))
+        throw Error("无效附件编号");
       const row = db.queryOne<FileRow>(
         "SELECT digest,mime FROM desk_files WHERE scope=? AND id=? AND batch IS NULL",
         key,
@@ -220,7 +247,7 @@ export async function prepareFiles(
   const store = new DatabaseStore(),
     mapping = store.getSession("channel_session", agent + ":" + session);
   const rows = database().query<FileRow>(
-    "SELECT * FROM desk_files WHERE scope=? AND batch=? ORDER BY rowid",
+    "SELECT * FROM desk_files WHERE scope=? AND batch=? AND completed IS NULL ORDER BY rowid",
     scope(agent, session, String(mapping?.conversationId)),
     batch,
   );
@@ -232,11 +259,21 @@ export async function prepareFiles(
   if (realpathSync(dir) !== dir && realpathSync(dir) !== "/private" + dir)
     throw Error("请使用真实工作区路径");
   const paths = new Map<string, Uint8Array>();
+  // Keep the inode pinned until cleanup, even if a tool replaces the path.
+  const handles = new Map<string, number>();
   const cleanup = () => {
-    for (const path of paths.keys())
+    for (const [path, fd] of handles) {
       try {
-        unlinkSync(path);
-      } catch {}
+        const live = lstatSync(path),
+          original = fstatSync(fd);
+        if (live.dev === original.dev && live.ino === original.ino)
+          unlinkSync(path);
+      } catch {
+      } finally {
+        closeSync(fd);
+      }
+    }
+    handles.clear();
   };
   try {
     const media: MediaAttachment[] = rows.map((row) => {
@@ -250,7 +287,9 @@ export async function prepareFiles(
               ? "." + row.mime.slice(6)
               : ".txt"),
       );
-      writeFileSync(path, row.data, { flag: "wx", mode: 0o600 });
+      const fd = openSync(path, "wx", 0o600);
+      handles.set(path, fd);
+      writeFileSync(fd, row.data);
       paths.set(path, row.data);
       return {
         kind: row.mime.startsWith("image/") ? "image" : "file",
