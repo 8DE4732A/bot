@@ -178,6 +178,7 @@ fn action(app: &AppHandle, id: &str) -> Option<()> {
     }
     let origin = url.origin();
     let window = WebviewWindowBuilder::new(app, "desk", WebviewUrl::External(url))
+        .disable_drag_drop_handler()
         .title("Bot Workbench")
         .inner_size(1240., 840.)
         .on_page_load(|_, payload| {

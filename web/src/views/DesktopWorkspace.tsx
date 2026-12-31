@@ -1,3 +1,4 @@
+import { api } from "../api";
 import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "../components/ui";
 import type { Agent, SessionRow } from "../types";
@@ -50,7 +51,7 @@ const sourceNames: Record<string, string> = {
 };
 function title(row: SessionRow) {
   return row.channelInstanceId === "local"
-    ? "本地会话 · " + row.peerId.slice(0, 6)
+    ? "本地会话"
     : [row.peerId, row.senderId, row.threadId && "话题 " + row.threadId]
         .filter(Boolean)
         .join(" / ");
@@ -81,6 +82,38 @@ export function DesktopWorkspace({
   const available = (rows ?? []).filter(
     (row): row is SessionRow & Route => !!row.sessionId,
   );
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let stop = false;
+    const todo = available
+      .filter(
+        (r) => r.channelInstanceId === "local" && !titles[r.conversationId],
+      )
+      .slice(0, 30);
+    void (async () => {
+      for (const r of todo) {
+        if (stop) return;
+        try {
+          const h = await api.sessionHistory(String(r.conversationId));
+          const raw =
+            h.messages
+              .find((m) => m.role === "user")
+              ?.text.replace(/^<context>[\s\S]*?<\/context>\s*/, "") ?? "";
+          const [body, meta] = raw.split("[desk-files]");
+          const first =
+            body.trim().slice(0, 60) ||
+            (meta && JSON.parse(meta.split("\n")[0])?.[0]?.name);
+          if (typeof first !== "string") continue;
+          if (!stop && first)
+            setTitles((old) => ({ ...old, [r.conversationId]: first }));
+        } catch {}
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [rows]);
+  const label = (row: SessionRow) => titles[row.conversationId] || title(row);
   const active = available.find((r) => same(selected, r));
   const agent = agents?.find((a) => a.id === selected?.agentId);
   const unsaved = locals.filter(
@@ -211,7 +244,7 @@ export function DesktopWorkspace({
                 [
                   a.name,
                   route.sessionId,
-                  row ? title(row) : "本地会话",
+                  row ? label(row) : "本地会话",
                   row && sourceNames[row.channelInstanceId.split("-")[0]],
                 ].join(" "),
               ),
@@ -243,13 +276,31 @@ export function DesktopWorkspace({
                       onClick={() => select(route)}
                       title={id + " / " + (row ? title(row) : route.sessionId)}
                     >
-                      <span>
-                        {row
-                          ? title(row)
-                          : "新会话 · " + route.sessionId.slice(6, 12)}
-                      </span>
+                      <i
+                        aria-hidden
+                        style={{
+                          background:
+                            "hsl(" +
+                            Array.from(a.id).reduce(
+                              (v, c) => (v * 31 + c.charCodeAt(0)) % 360,
+                              0,
+                            ) +
+                            " 35% 45%)",
+                        }}
+                      >
+                        {Array.from(a.name)[0]}
+                      </i>
+                      <span>{row ? label(row) : "新会话"}</span>
                       <small>
-                        {source}
+                        {a.name} · {source}
+                        {row && row.lastActiveAt > 10000 && (
+                          <time>
+                            {new Date(row.lastActiveAt).toLocaleDateString(
+                              undefined,
+                              { month: "numeric", day: "numeric" },
+                            )}
+                          </time>
+                        )}
                         {state && (
                           <span
                             className={

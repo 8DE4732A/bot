@@ -1,3 +1,4 @@
+import { filesApi } from "../gateway/uploads.ts";
 import { groupScope } from "../channels/session-route.ts";
 import { destination } from "../gateway/workbench.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -594,6 +595,13 @@ export class AdminWebServer {
           !pathname.startsWith("/api/channel-webhook/") &&
           !this.authorized(req, url)) {
         this.sendError(res, 401, "Unauthorized (missing/invalid x-bot-token)");
+        return;
+      }
+
+      if (pathname === "/api/desk-files") {
+        if (!this.authToken || !this.authorized(req)) return this.sendError(res, 401, "Token required");
+        try { await filesApi(req, res, url); }
+        catch (err) { this.sendError(res, 400, err instanceof Error && !("code" in err) ? err.message : "附件不可用"); }
         return;
       }
 

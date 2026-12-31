@@ -8,6 +8,22 @@ import { mkdtempSync } from "node:fs";
 process.chdir(mkdtempSync("/tmp/desk-test-"));
 DatabaseManager.getInstance(process.cwd() + "/bot.sqlite");
 const store = new DatabaseStore();
+store.saveModelProvider({
+  id: "test",
+  name: "测试视觉模型",
+  protocol: "openai",
+  apiBase: "http://127.0.0.1",
+  apiKey: "",
+  models: ["test"],
+} as any);
+store.saveModelMetadata({
+  providerId: "test",
+  modelId: "test",
+  auto: null,
+  manual: { inputModalities: ["text", "image"] },
+  updatedAt: Date.now(),
+});
+const sent: string[][] = [];
 store.saveAgent({
   id: "echo",
   name: "开发助手",
@@ -47,6 +63,14 @@ for (const [id, agentId, peer, conversationId] of [
     sendMessage: async () => console.log("OUTBOUND"),
   } as any);
 }
+store.saveSession({
+  channelInstanceId: "channel_session",
+  peerId: "echo:local:00000000-0000-4000-8000-000000000111",
+  agentId: "echo",
+  conversationId: "45",
+  createdAt: 1,
+  lastActiveAt: 1,
+});
 const manager = AgentManager.getInstance() as any;
 manager.getHarness = () => ({
   conversation: async (id) => ({
@@ -60,7 +84,14 @@ manager.getHarness = () => ({
               "两种架构的签名检查都通过了。\n\n- **Apple Silicon** 的 DMG 已验证\n- **Intel** 的 ZIP 已验证",
             ],
           ]
-        : [["user", "下午有空吗？"]]
+        : id === 45
+          ? [
+              [
+                "user",
+                "<context>消息时间: 10:00</context>\n\n梳理下一版的更新日志",
+              ],
+            ]
+          : [["user", "下午有空吗？"], ...(id === 43 ? sent : [])]
       ).map(([role, text]) => ({
         model: [
           { role, toolName: "verify_build", content: [{ type: "text", text }] },
@@ -71,6 +102,25 @@ manager.getHarness = () => ({
 });
 manager.chatTurn = async (a, s, m, cb, opts, active) => {
   console.log("TURN", s, opts.source);
+  if (m.includes("[desk-files]")) {
+    if (
+      !Array.isArray(opts.userContent) ||
+      !opts.userContent.some(
+        (x) =>
+          x.type === "image" &&
+          x.mimeType === "image/png" &&
+          x.data.length > 40,
+      )
+    )
+      throw Error("missing vision content");
+    if (m.includes("notes.txt")) {
+      const path = m.split("\n").find((x) => x.endsWith(".txt"));
+      if (!path || (await Bun.file(path).text()) !== "release notes")
+        throw Error("wrong file");
+    }
+    sent.push(["user", m], ["assistant", "已收到图片和参考资料。"]);
+    return "ok";
+  }
   for (const listener of manager.turnListeners) {
     listener(a, s, {
       toolCall: { name: "check_artifacts", status: "running" },

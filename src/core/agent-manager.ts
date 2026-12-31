@@ -1,3 +1,5 @@
+import { prepareFiles } from "../gateway/uploads.ts";
+import { imageLimits as deskLimits } from "@earendil-works/pi-durable/tools";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
@@ -1557,8 +1559,17 @@ export class AgentManager {
   ): Promise<string> {
     const turnStartedAt = Date.now();
     EventBus.getInstance().publish({ type: "chat.turn", agentId, sessionId, phase: "start", source: options?.source });
+    let files: Awaited<ReturnType<typeof prepareFiles>> | undefined;
     try {
+      if (options?.source === "desktop" && userMessage.startsWith("[desk:")) {
+        if (this.getWorkspaceConflicts().has(agentId)) throw Error("工作区冲突");
+        const model = this.store.getAgent(agentId)!.model;
+        files = await prepareFiles(agentId, sessionId, userMessage, deskLimits(this.getModel(model.provider, model.modelId)));
+        options = {...options, userContent: files.content};
+        userMessage = files.text;
+      }
       const answer = await this.chatTurn(agentId, sessionId, userMessage, onChunk, options, activeChat);
+      files?.complete();
       EventBus.getInstance().publish({
         type: "chat.turn",
         agentId,
@@ -1578,6 +1589,7 @@ export class AgentManager {
       });
       throw err;
     } finally {
+      files?.cleanup();
       this.busyTurns.delete(`${agentId}:${sessionId}`);
       // 删除/改配置请求可能在 turn 在飞时到达；最后一个 turn 收尾后再清代际缓存
       if (this.pendingPurge.has(agentId) && !this.hasBusyTurn(agentId)) {

@@ -122,13 +122,90 @@ try {
     await p.getByText(/check_artifacts/).waitFor();
     await btn("停止并清队列").click();
     console.log("online OK");
+    await t("客户端研发").click();
+    await p.getByText(/已连接/).waitFor();
+    await input.fill("核对截图和发布说明中的版本号");
+    const paste = () =>
+      input.evaluate(async (el) => {
+        const c = document.createElement("canvas");
+        c.width = 240;
+        c.height = 160;
+        const ctx = c.getContext("2d");
+        ctx.fillStyle = "#3259b8";
+        ctx.fillRect(0, 0, 240, 160);
+        ctx.fillStyle = "white";
+        ctx.font = "32px sans-serif";
+        ctx.fillText("v1.6.0", 68, 94);
+        const dt = new DataTransfer();
+        dt.items.add(
+          new File([await new Promise((r) => c.toBlob(r))], "版本.png", {
+            type: "image/png",
+          }),
+        );
+        el.dispatchEvent(
+          new ClipboardEvent("paste", {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    await paste();
+    await btn("移除 版本.png").waitFor();
+    await p
+      .locator("input[type=file]")
+      .setInputFiles({
+        name: "extra.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("extra"),
+      });
+    await btn("移除 extra.txt").click();
+    await input.evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File(["release notes"], "notes.txt", { type: "text/plain" }),
+      );
+      el.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer: dt,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await btn("移除 notes.txt").waitFor();
+    await btn("设置").click();
+    await btn("返回会话").click();
+    await t("周末行程").click();
+    assert.equal(await p.locator(".desk-files img").count(), 0);
+    await t("客户端研发").click();
+    await p.reload();
+    await btn("移除 notes.txt").waitFor();
+    await p.locator(".desk-compose img").waitFor();
+    await t("梳理下一版的更新日志").waitFor();
+    await shot("attachments");
+    await btn("提交给 Agent").click();
+    await p.locator(".chat__log img").waitFor();
+    await p.reload();
+    await p.locator(".chat__log img").waitFor();
+    await paste();
+    await btn("移除 版本.png").waitFor();
+    await btn("提交给 Agent").click();
+    await p.locator(".chat__log img").nth(1).waitFor();
+    console.log(
+      "paste, picker, drop, draft isolation, vision, files, image-only and history OK",
+    );
   } catch (e) {
     await shot("error");
     throw e;
   } finally {
     await b.close();
   }
-  assert.deepEqual(turns, ["TURN telegram-test:版本发布 desktop"]);
+  assert.deepEqual(turns, [
+    "TURN telegram-test:版本发布 desktop",
+    "TURN feishu-test:客户端研发 desktop",
+    "TURN feishu-test:客户端研发 desktop",
+  ]);
   assert.equal(outbound, 0);
 } finally {
   fixture.kill();

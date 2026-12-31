@@ -46,3 +46,13 @@ bash package-macos.sh
 解开 Actions 外层压缩包，在包含 SHA256SUMS 的目录执行 `shasum -a 256 -c SHA256SUMS`。将应用复制到「应用程序」后执行 `codesign --verify --deep --strict --verbose=2 "/Applications/Bot Workbench.app"`。如果仍提示损坏或验证失败，停止运行并检查来源。仅在确认来源可信、完整性验证通过且系统提示无法验证开发者时，参阅 [Apple 的单个应用打开说明](https://support.apple.com/zh-cn/102445)。无需改变全局安全策略。
 
 浏览器回归可在构建后运行 `node scripts/workbench-browser.mjs`，需要 Chrome 或通过 CHROME_PATH 指定 Chromium。脚本在临时目录启动本地 Gateway，模型、历史和 IM 渠道使用模拟数据。
+
+## 桌面对话与附件
+
+会话行显示 Agent、来源和活动日期。本地标题从可用历史的首条用户消息或附件名提取，不调用模型。点输入区的 ＋ 多选文件，或拖放、粘贴截图。按 ⌘ / Ctrl + Enter 发送，也可只发附件。支持 PNG、JPEG、GIF、WebP、PDF 及 UTF-8 文本（如 TXT、Markdown、CSV、JSON），最多 4 个，每个 8 MiB。Finder 复制仅在 WebView 提供 File 对象时生效，未出现卡片请用文件选择器。应用不会根据粘贴的路径或 URL 读取文件。
+
+文件先用管理令牌上传到当前 Gateway。会话草稿在当前标签页保存引用，二进制留在 SQLite 的独立 desk_files 表。上传期间请等卡片出现再切换。删除未发卡片时请求清理。未提交或未完成的文件 24 小时后、已完成的文件 30 天后在下次访问附件时回收，持久队列里的待执行批次保留。总容量 512 MiB。过期后历史仍保留名称，预览可能不可用。删除附件缓存不会删除模型历史或备份。
+
+点击提交才会交给 Agent。视觉模型沿用图片适配流程，能力未知时给路径，明确不支持时拒绝。普通文件由工具按路径读取，不保证解析任意格式。执行期间在对应 Agent 工作区创建随机临时副本，结束时清理。异常退出可能留下副本。路由校验隔离附件引用；同一 Agent 的各会话共享工作区，不能视为独立安全域。敏感资料请用独立 Agent 和工作区。附件不能直接投递到 IM，后续 IM 对话仍可能引用共享历史。
+
+[附件示例](workbench-attachments.png) · [本地群聊设计（后续）](LOCAL-GROUP-CHAT.md)

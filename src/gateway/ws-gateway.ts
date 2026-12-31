@@ -1,3 +1,4 @@
+import { commitFiles } from "./uploads.ts";
 import { destination } from "./workbench.ts";
 import { ChannelManager } from "../channels/manager.ts";
 import type { WebSocket } from "ws";
@@ -30,6 +31,7 @@ interface WsParams {
   agentId?: string;
   sessionId?: string;
   message?: string;
+  files?: string[];
   input?: string;
   lastSeq?: number;
   mode?: BusyMode;
@@ -249,6 +251,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
       const id = req.id ?? null;
       const p = req.params ?? {};
       try {
+        if (p.files && (req.method !== "prompt.submit" || source !== "desktop" || !authTokenForDelivery)) throw Error("附件只可用于已授权的工作台对话");
         if (source === "desktop" && req.method === "prompt.submit") {
           const { agentId, sessionId, conversationId } = p;
           if (!agentId || !sessionId || !attached.has(agentId + ":" + sessionId)) throw new Error("请先连接会话");
@@ -314,7 +317,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
             break;
           }
           case "prompt.submit": {
-            if (!p.agentId || !p.sessionId || !p.message) throw new Error("agentId, sessionId, and message are required");
+            if (!p.agentId || !p.sessionId || (!p.message && !p.files) || typeof p.message !== "string" || p.message.startsWith("[desk:")) throw new Error("agentId, sessionId, and message are required");
             const key = `${p.agentId}:${p.sessionId}`;
             // drain 期间拒绝新任务 (R1 评审 B6/M6: 与 IM/Web 同一闸口)
             if (isDraining()) {
@@ -324,7 +327,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
             // 统一命令层 (R1 评审 B8): prompt 入口先过 tryCommand, 用返回的
             // handled 分流 (R8 simplify: 不再预先 parse 第二遍)——命令获得
             // 统一 busy 语义并回显结果; 非命令输入落回 busy queue/interrupt
-            const outcome = await tryCommand({
+            const outcome = p.files ? {handled:false, result:undefined} : await tryCommand({
               channel: "tui",
               channelInstanceId: "tui",
               peerId: p.sessionId,
@@ -351,9 +354,20 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               send(client, { id, result: { accepted: "command", ok: result?.ok ?? false, data: result?.data } });
               break;
             }
+            function acceptFiles(queue = false) {
+              let id = 0;
+              const accept = (msg: string) => {
+                p.message = msg;
+                if (queue) id = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, msg, source);
+              };
+              if (p.files) commitFiles(p.agentId!, p.sessionId!, p.conversationId, p.files, p.message!, accept);
+              else accept(p.message!);
+              return id;
+            }
             if (manager.isBusy(p.agentId, p.sessionId)) {
               const mode: BusyMode = p.mode === "interrupt" ? "interrupt" : "queue";
               if (mode === "interrupt") {
+                acceptFiles();
                 await manager.abortSession(p.agentId, p.sessionId);
                 void manager
                   .chat(p.agentId, p.sessionId, p.message, undefined, { source })
@@ -366,7 +380,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
                 const queue = sessionQueues.get(key) ?? [];
                 if (queue.length >= 16) throw new Error("queue full (16); wait for the current turn to finish");
                 // 受理即落库 (R2 评审 B6): 持久化行随队列条目, 出队成功/清空删除
-                const dbId = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, p.message, source);
+                const dbId = acceptFiles(true);
                 queue.push({
                   dbId,
                   source,
@@ -382,6 +396,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               // 与 queue 分支同款二次校验 (R3 评审 C-M-4: await import 的
               // 微任务窗口内 drain 可能置位)
               if (isDraining()) throw new Error("gateway 正在重启 (draining), 暂不接受新消息; 请稍后重发");
+              acceptFiles();
               void manager
                 .chat(p.agentId, p.sessionId, p.message, undefined, { source })
                 .catch((err) => logger.warn("WsGateway", `Prompt failed: ${err}`));
@@ -395,7 +410,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
             if (isDraining()) {
               throw new Error("gateway 正在重启 (draining), 暂不接受新命令; 请稍后重试");
             }
-            const outcome = await tryCommand({
+            const outcome = p.files ? {handled:false, result:undefined} : await tryCommand({
               channel: "tui",
               channelInstanceId: "tui",
               peerId: p.sessionId,

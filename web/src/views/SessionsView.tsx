@@ -1,3 +1,4 @@
+import {Sent} from "./Files";
 import Markdown from "react-markdown";
 import { useEffect, useRef, useState } from "react";
 
@@ -28,7 +29,7 @@ function fmtPeer(peerId: string): string {
   return peerId.length > 28 ? `${peerId.slice(0, 25)}…` : peerId;
 }
 
-export function Timeline({ history }: { history: SessionHistory }) {
+export function Timeline({ history,url,name }: {url?:string;name?:string; history: SessionHistory }) {
   if (history.messages.length === 0) {
     return (
       <div style={{ color: "var(--ink-3)", padding: "24px 0", textAlign: "center" }}>
@@ -53,14 +54,14 @@ export function Timeline({ history }: { history: SessionHistory }) {
           return (
             <div key={i} className="timeline__row timeline__row--user">
               <span className="timeline__who">用户</span>
-              <div className="timeline__bubble timeline__bubble--user">{m.text}</div>
+              <div className="timeline__bubble timeline__bubble--user">{url?<Sent text={m.text} url={url}/>:m.text}</div>
             </div>
           );
         }
         if (m.role === "assistant") {
           return (
             <div key={i} className="timeline__row timeline__row--agent">
-              <span className="timeline__who">Agent</span>
+              <span className="timeline__who">{name||"Agent"}</span>
               <div className="timeline__bubble timeline__bubble--agent"><Markdown skipHtml disallowedElements={["a", "img"]} unwrapDisallowed>{m.text}</Markdown></div>
             </div>
           );
