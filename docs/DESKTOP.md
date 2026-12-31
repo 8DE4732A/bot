@@ -27,7 +27,10 @@ mkdir -p desktop/binaries
 cp bin/bot "desktop/binaries/bot-$(rustc -vV | awk '/^host:/ {print $2}')"
 cd desktop
 bunx @tauri-apps/cli@2.9.6 icon assets/icon.svg
-bunx @tauri-apps/cli@2.9.6 build --ci
+bunx @tauri-apps/cli@2.9.6 build --ci --bundles app
+bash package-macos.sh
 ```
 
-CI 在临时目录启动打包的 Gateway，检查窗口加载回调，再终止桌面进程并验证同一 HTTP 服务仍响应。该检查不覆盖真机登录、菜单交互、签名和公证。
+预览包只使用 ad-hoc 签名，不含 Developer ID，未经 Apple 公证。脚本先签 Gateway，再签整个应用。从只读挂载的 DMG 复制应用，并解压 ZIP，分别检查两份副本的签名、架构和内容一致性。CI 在独立临时目录启动两份副本并验证桌面退出后后台仍响应。未模拟 Safari 下载隔离或 Gatekeeper 的最终决定。
+
+解开 Actions 外层压缩包，在包含 SHA256SUMS 的目录执行 `shasum -a 256 -c SHA256SUMS`。将应用复制到「应用程序」后执行 `codesign --verify --deep --strict --verbose=2 "/Applications/Bot Workbench.app"`。如果仍提示损坏或验证失败，停止运行并检查来源。仅在确认来源可信、完整性验证通过且系统提示无法验证开发者时，参阅 [Apple 的单个应用打开说明](https://support.apple.com/zh-cn/102445)。无需改变全局安全策略。

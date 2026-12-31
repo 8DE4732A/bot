@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   headless:
     strategy:
@@ -27,8 +28,10 @@ jobs:
       matrix:
         include:
           - runner: macos-15
+            arch: arm64
             target: aarch64-apple-darwin
           - runner: macos-15-intel
+            arch: x86_64
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
@@ -37,43 +40,45 @@ jobs:
         with:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
+      - name: Compare previous preview signatures (diagnostic until artifact expiry)
+        uses: actions/download-artifact@v4
+        id: previous
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52888950151
+          name: Bot-${{ matrix.target }}
+          path: ${{ runner.temp }}/previous
+      - name: Inspect old ZIP without executing it
+        if: steps.previous.outcome == 'success'
+        run: |
+          cd "$RUNNER_TEMP/previous"
+          ditto -x -k Bot.app.zip extracted
+          app="extracted/Bot Workbench.app"
+          for item in "$app/Contents/MacOS/bot" "$app/Contents/MacOS/bot-desktop" "$app"; do
+            echo "Previous preview $item"
+            codesign --verify --deep --strict --verbose=2 "$item" || echo "Previous verification failed for $item"
+          done
       - name: Compile native sidecar
         run: |
           bun run build:binary
           mkdir -p desktop/binaries
           cp bin/bot desktop/binaries/bot-${{ matrix.target }}
-      - name: Build app and disk image
+      - name: Build native app
         working-directory: desktop
         run: |
           rustup default stable
           bunx @tauri-apps/cli@2.9.6 icon assets/icon.svg
           cargo metadata --locked --format-version 1 >/dev/null
-          bunx @tauri-apps/cli@2.9.6 build --ci
-          cd target/release/bundle
-          ditto -c -k --keepParent "macos/Bot Workbench.app" Bot.app.zip
+          bunx @tauri-apps/cli@2.9.6 build --ci --bundles app
+      - name: Ad-hoc sign and verify mounted DMG and extracted ZIP
+        id: package
+        working-directory: desktop
+        run: bash package-macos.sh "${{ matrix.arch }}"
+      - name: Launch both verified copies in fresh workspaces
+        run: bash desktop/smoke-macos.sh "${{ steps.package.outputs.copies }}"
       - uses: actions/upload-artifact@v4
         with:
           name: Bot-${{ matrix.target }}
           if-no-files-found: error
-          path: |
-            desktop/target/release/bundle/Bot.app.zip
-            desktop/target/release/bundle/dmg/*.dmg
-      - name: Smoke test bundled daemon and desktop process
-        run: |
-          app="$PWD/desktop/target/release/bundle/macos/Bot Workbench.app"
-          base="$(mktemp -d)"
-          cd "$base"
-          config="$HOME/Library/Application Support/app.bot.workbench"
-          mkdir -p "$config"
-          pwd -P | tr -d '\n' > "$config/workspace"
-          "$app/Contents/MacOS/bot" gateway start --foreground --host 127.0.0.1 --port 18371 &
-          gateway=$!
-          trap 'kill "$gateway" || true' EXIT
-          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18371/ -o /dev/null
-          "$app/Contents/MacOS/bot-desktop" 2>desktop.log &
-          desktop=$!
-          for i in {1..30}; do grep -q "Workbench page loaded" desktop.log && break; sleep 1; done
-          grep -q "Workbench page loaded" desktop.log
-          kill -0 "$desktop"
-          kill "$desktop"
-          curl -fsS http://127.0.0.1:18371/ -o /dev/null
+          path: ${{ steps.package.outputs.preview }}
