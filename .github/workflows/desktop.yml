@@ -1,0 +1,78 @@
+name: Desktop preview
+on:
+  push:
+    branches: [feature/desktop-workbench]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build:binary && bin/bot --version
+      - run: bun test
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - name: Compile native sidecar
+        run: |
+          bun run build:binary
+          mkdir -p desktop/binaries
+          cp bin/bot desktop/binaries/bot-${{ matrix.target }}
+      - name: Build app and disk image
+        working-directory: desktop
+        run: |
+          rustup default stable
+          bunx @tauri-apps/cli@2.9.6 icon assets/icon.svg
+          cargo metadata --locked --format-version 1 >/dev/null
+          bunx @tauri-apps/cli@2.9.6 build --ci
+          cd target/release/bundle
+          ditto -c -k --keepParent "macos/Bot Workbench.app" Bot.app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bot-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            desktop/target/release/bundle/Bot.app.zip
+            desktop/target/release/bundle/dmg/*.dmg
+      - name: Smoke test bundled daemon and desktop process
+        run: |
+          app="$PWD/desktop/target/release/bundle/macos/Bot Workbench.app"
+          base="$(mktemp -d)"
+          cd "$base"
+          config="$HOME/Library/Application Support/app.bot.workbench"
+          mkdir -p "$config"
+          pwd -P | tr -d '\n' > "$config/workspace"
+          "$app/Contents/MacOS/bot" gateway start --foreground --host 127.0.0.1 --port 18371 &
+          gateway=$!
+          trap 'kill "$gateway" || true' EXIT
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18371/ -o /dev/null
+          "$app/Contents/MacOS/bot-desktop" &
+          desktop=$!
+          sleep 8
+          kill -0 "$desktop"
+          kill "$desktop"
+          curl -fsS http://127.0.0.1:18371/ -o /dev/null
