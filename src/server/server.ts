@@ -498,15 +498,16 @@ export class AdminWebServer {
     if (index) {
       // token 注入 (§6.1): HTML 出口统一挂 window.__BOT_TOKEN__——**仅 loopback
       // Host** (R2 评审 B1: 局域网访问不注入, 认证边界不因 0.0.0.0 开放而失效)
+      const nonce = crypto.randomUUID();
       let html = index.body!;
       if (this.authToken && req && isLoopbackPeer(req)) {
-        const injected = `<script>window.__BOT_TOKEN__=${JSON.stringify(this.authToken)};</script></head>`;
+        const injected = `<script nonce="${nonce}">window.__BOT_TOKEN__=${JSON.stringify(this.authToken)};</script></head>`;
         html = html.includes("</head>") ? html.replace("</head>", injected) : html + injected;
       }
       res.setHeader("Referrer-Policy", "no-referrer");
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'");
+      res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`);
       send(index.mime, "no-store", html);
       return true;
     }
@@ -561,7 +562,8 @@ export class AdminWebServer {
     // NOTE: no CORS headers on purpose, but absence of CORS alone does not stop
     // cross-site form POSTs or DNS rebinding — validate Host/Origin explicitly.
     if (!isTrustedHost(req.headers.host, this.host) ||
-        !isTrustedOrigin(req.headers.origin, this.host)) {
+        !isTrustedOrigin(req.headers.origin, this.host) ||
+        (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
       this.sendError(res, 403, "Forbidden host/origin");
       return;
     }
@@ -1150,6 +1152,10 @@ export class AdminWebServer {
             return;
           }
           const previous = this.store.getChannel(body.id);
+          if (!previous && (body.id.includes(":") || ["group-v1", "local", "channel_session", "scheduler", "web-playground"].includes(body.id))) {
+            this.sendError(res, 400, "保留的会话命名空间");
+            return;
+          }
           // terminal 只能编辑既有实例；其他类型按 creatable 判定
           if (!previous && !descriptor.creatable) {
             this.sendError(

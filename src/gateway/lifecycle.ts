@@ -440,6 +440,7 @@ export function renderStatusReport(report: GatewayStatusReport): string {
 // ── WS 排队消息 (ws-gateway 共享; 队列机制见该文件注释) ──
 
 export interface QueuedPrompt {
+  source?: "desktop" | "gateway";
   /** 持久化行 id (R2 评审 B6: 受理即落库, 出队/清空时删行) */
   dbId?: number;
   agentId: string;
@@ -482,6 +483,7 @@ export async function doReset(agentId: string, sessionId: string): Promise<void>
  *  此前 /cancel 与 HTTP cancel/reset 只 abort 不清队列, turn error 后
  *  queue driver 把旧排队消息继续投出)。全部 cancel/reset 入口都走这里。 */
 export function clearQueuedForSession(agentId: string, sessionId: string): number {
+  AgentManager.getInstance().cancelWaiting(`${agentId}:${sessionId}`);
   const dropped = clearSessionQueue(`${agentId}:${sessionId}`);
   try {
     return dropped + new DatabaseStore().clearQueuedPrompts(agentId, sessionId);

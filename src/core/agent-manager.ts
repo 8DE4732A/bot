@@ -161,6 +161,7 @@ interface ConvCache {
 
 /** 六期：chat() 的稳定在飞登记（取消不依赖 busyTurns 的会话键） */
 interface ActiveChat {
+  source?: ChatOptions["source"];
   key: string;
   agentId: string;
   sessionId: string;
@@ -180,7 +181,7 @@ interface ActiveChat {
 
 /** chat() 可选参数（六期：scheduler requestId / conversation 绑定） */
 export interface ChatOptions {
-  source?: "im" | "gateway";
+  source?: "im" | "gateway" | "desktop";
   requestId?: string;
   conversationId?: string;
   /** 调度触发：activeChats 使用稳定 taskId 作为取消键 */
@@ -363,6 +364,7 @@ export class AgentManager {
    *  存引用而非二次查缓存——会话被 LRU 逐出后 cancel 仍可中止, R1 评审 M10) */
   private busyTurns = new Map<string, Conversation>();
   /** 六期：进入 chat 即注册的取消登记（含 chatLocked 之前/之后两个阶段） */
+  private readonly waitingChats = new Map<string, Set<ActiveChat>>();
   private activeChats = new Map<string, ActiveChat>();
   /** turn 事件监听 (SessionHub / 未来订阅方) */
   private turnListeners = new Set<TurnListener>();
@@ -1376,6 +1378,7 @@ export class AgentManager {
     });
     const entry: ActiveChat = {
       key: activeKey,
+      source: effectiveOptions.source,
       agentId,
       sessionId,
       controller: new AbortController(),
@@ -1386,8 +1389,17 @@ export class AgentManager {
       owner: effectiveOptions.owner,
     };
     if (!this.activeChats.has(activeKey)) this.activeChats.set(activeKey, entry);
+    else {
+      const waiting = this.waitingChats.get(activeKey) ?? new Set<ActiveChat>();
+      if (waiting.size >= 16) throw new Error("Session queue full");
+      waiting.add(entry);
+      this.waitingChats.set(activeKey, waiting);
+    }
 
     return this.withSessionLock(`${agentId}:${sessionId}`, async () => {
+      const waiting = this.waitingChats.get(activeKey);
+      waiting?.delete(entry);
+      if (waiting?.size === 0) this.waitingChats.delete(activeKey);
       this.activeChats.set(activeKey, entry);
       try {
         if (entry.controller.signal.aborted) throw new Error("Chat cancelled before start");
@@ -1400,6 +1412,22 @@ export class AgentManager {
   }
 
   /** 会话是否正在生成 (TUI busy 提示 / cancel / 命令 busyPolicy 判定) */
+  public waitingCount(key: string): number {
+    return this.waitingChats.get(key)?.size ?? 0;
+  }
+
+  public cancelWaiting(key: string): void {
+    for (const entry of this.waitingChats.get(key) ?? []) entry.controller.abort();
+    this.waitingChats.delete(key);
+  }
+
+  public isDesktopTurn(conversationId: string): boolean {
+    for (const entry of this.activeChats.values()) {
+      if (entry.source === "desktop" && String(entry.conv?.id) === conversationId) return true;
+    }
+    return false;
+  }
+
   public isBusy(agentId: string, sessionId: string): boolean {
     return this.busyTurns.has(`${agentId}:${sessionId}`) || this.activeChats.has(`${agentId}:${sessionId}`);
   }
@@ -1648,6 +1676,12 @@ export class AgentManager {
     }
 
     const turnId = crypto.randomUUID();
+    if (options?.source) {
+      this.store.recordAudit("chat.origin", {
+        turnId, conversationId: String(conv.id), source: options.source,
+        delivery: options.source === "im" ? "reply" : "client",
+      }, agentId);
+    }
     telemetry.beginTurn(String(conv.id), turnId);
     const turnStartedAt = Date.now();
     const usageBefore = await snapshotUsage(this.harness!, conv.id);
@@ -1673,7 +1707,7 @@ export class AgentManager {
     // 才写映射——terminal/web-playground/scheduler 的差异由存在性决定, 调用方
     // 无需 (也不可能传错) 重复编码渠道身份
     const channelInstanceId = sessionId.split(":")[0];
-    if (channelInstanceId !== INTERNAL_MAPPING_CHANNEL && this.store.getChannel(channelInstanceId)) {
+    if (options?.source !== "desktop" && channelInstanceId !== INTERNAL_MAPPING_CHANNEL && this.store.getChannel(channelInstanceId)) {
       this.store.saveSession({
         channelInstanceId,
         peerId: sessionId.slice(channelInstanceId.length + 1),

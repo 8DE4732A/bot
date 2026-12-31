@@ -33,3 +33,19 @@ describe("migrations: schema version ahead of build", () => {
     db.close();
   });
 });
+
+test("v7 queued prompts survive upgrade and inherit the legacy source", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE system_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    INSERT INTO system_config VALUES ('bootstrapped', 'true', 0);
+    CREATE TABLE model_metadata (id TEXT);
+    CREATE TABLE gateway_queued_prompts (id INTEGER PRIMARY KEY, message TEXT);
+    INSERT INTO gateway_queued_prompts VALUES (41, 'waiting');
+    PRAGMA user_version = 7;
+  `);
+  runMigrations(db);
+  runMigrations(db);
+  expect(db.prepare("SELECT * FROM gateway_queued_prompts").get()).toMatchObject({ id: 41, message: "waiting", source: "gateway" });
+  db.close();
+});

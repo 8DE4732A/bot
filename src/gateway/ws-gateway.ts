@@ -57,6 +57,7 @@ function installQueueDriver(store: DatabaseStore): void {
       const queue = sessionQueues.get(key) ?? [];
       queue.push({
         dbId: row.id,
+        source: row.source,
         agentId: row.agentId,
         sessionId: row.sessionId,
         message: row.message,
@@ -131,7 +132,7 @@ async function dispatchQueueFor(key: string, sharedDurable?: number): Promise<vo
   void manager
     .chat(head.agentId, head.sessionId, head.message, undefined, {
       messageTime: head.createdAt,
-      source: "gateway",
+      source: head.source ?? "gateway",
     })
     .then(() => {
       // 投递成功删持久化行 (失败保留, 重启后恢复重投)
@@ -187,7 +188,7 @@ export function attachWsGateway(server: Server, authToken: string | null): WebSo
       return;
     }
     wss.handleUpgrade(req, socket, head, (client) => {
-      void handleClient(client, hub, !!authToken);
+      void handleClient(client, hub, !!authToken, protocols?.[0] === "bot.v1" ? "desktop" : "gateway");
     });
   });
 
@@ -203,7 +204,7 @@ function send(client: WebSocket, payload: unknown): void {
   }
 }
 
-async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDelivery: boolean): Promise<void> {
+async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDelivery: boolean, source: "desktop" | "gateway"): Promise<void> {
   /** 该客户端 attach 的会话键集合 (事件按需转发) */
   const attached = new Set<string>();
   /** 已转发给该客户端的最大 seq (新事件只推增量) */
@@ -248,6 +249,15 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
       const id = req.id ?? null;
       const p = req.params ?? {};
       try {
+        if (source === "desktop" && req.method === "prompt.submit") {
+          const { agentId, sessionId, conversationId } = p;
+          if (!agentId || !sessionId || !attached.has(agentId + ":" + sessionId)) throw new Error("请先连接会话");
+          if (!/^local:[0-9a-f-]{36}$/.test(sessionId)) {
+            const mapping = queueStore!.getSession("channel_session", agentId + ":" + sessionId);
+            if (!mapping || mapping.agentId !== agentId || sessionId.startsWith("scheduler:") ||
+                String(mapping.conversationId) !== conversationId) throw new Error("会话已变化，请重新选择");
+          }
+        }
         switch (req.method) {
           case "session.attach": {
             if (!p.agentId || !p.sessionId) throw new Error("agentId and sessionId are required");
@@ -346,7 +356,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               if (mode === "interrupt") {
                 await manager.abortSession(p.agentId, p.sessionId);
                 void manager
-                  .chat(p.agentId, p.sessionId, p.message, undefined, { source: "gateway" })
+                  .chat(p.agentId, p.sessionId, p.message, undefined, { source })
                   .catch((err) => logger.warn("WsGateway", `Interrupt-submit failed: ${err}`));
                 send(client, { id, result: { accepted: "interrupt" } });
               } else {
@@ -356,9 +366,10 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
                 const queue = sessionQueues.get(key) ?? [];
                 if (queue.length >= 16) throw new Error("queue full (16); wait for the current turn to finish");
                 // 受理即落库 (R2 评审 B6): 持久化行随队列条目, 出队成功/清空删除
-                const dbId = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, p.message);
+                const dbId = queueStore!.enqueueQueuedPrompt(p.agentId!, p.sessionId!, p.message, source);
                 queue.push({
                   dbId,
+                  source,
                   agentId: p.agentId!,
                   sessionId: p.sessionId!,
                   message: p.message,
@@ -372,7 +383,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               // 微任务窗口内 drain 可能置位)
               if (isDraining()) throw new Error("gateway 正在重启 (draining), 暂不接受新消息; 请稍后重发");
               void manager
-                .chat(p.agentId, p.sessionId, p.message, undefined, { source: "gateway" })
+                .chat(p.agentId, p.sessionId, p.message, undefined, { source })
                 .catch((err) => logger.warn("WsGateway", `Prompt failed: ${err}`));
               send(client, { id, result: { accepted: "immediate" } });
             }
@@ -428,7 +439,7 @@ async function handleClient(client: WebSocket, hub: SessionHub, authTokenForDeli
               id,
               result: {
                 busy: manager.isBusy(p.agentId, p.sessionId),
-                queued: sessionQueues.get(`${p.agentId}:${p.sessionId}`)?.length ?? 0,
+                queued: (sessionQueues.get(`${p.agentId}:${p.sessionId}`)?.length ?? 0) + manager.waitingCount(`${p.agentId}:${p.sessionId}`),
               },
             });
             break;

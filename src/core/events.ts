@@ -66,7 +66,7 @@ export interface WorkspaceChangedEvent {
 
 /** 一轮对话的生命周期 (管理台事件流 / SessionHub 会话订阅的粒度锚点) */
 export interface ChatTurnEvent {
-  source?: "im" | "gateway";
+  source?: "im" | "gateway" | "desktop";
   type: "chat.turn";
   agentId: string;
   /** 会话键 (channelInstanceId:peerId / web-playground:<agentId> / scheduler:<taskId>) */

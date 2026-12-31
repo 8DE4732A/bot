@@ -354,50 +354,41 @@ export type GatewayEvent = { type: string; [k: string]: unknown };
  * 监听窗口事件做静默刷新即可 (hermes 用轮询模拟的效果)。
  */
 export function subscribeGatewayEvents(): () => void {
-  let es: EventSource | null = null;
-  let stopped = false;
-  let retry = 0;
-
-  const open = async () => {
-    while (!stopped) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  async function open() {
+    let retry = 0;
+    while (!signal.aborted) {
       try {
-        const token = await authToken();
-        // EventSource 无法带 header: token 走查询参数 (127.0.0.1 本机面)
-        es = new EventSource(`/api/gateway/events?token=${encodeURIComponent(token)}`);
-        es.onmessage = (msg) => {
-          try {
-            const event = JSON.parse(msg.data) as GatewayEvent;
+        const res = await fetch("/api/gateway/events", {
+          headers: await apiHeaders(), signal, redirect: "error",
+        });
+        if (!res.ok || !res.body) throw new Error("event stream unavailable");
+        retry = 0;
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        while (!signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const event = JSON.parse(line.slice(6)) as GatewayEvent;
             if (event.type && event.type !== "hello") {
               window.dispatchEvent(new CustomEvent("bot:event", { detail: event }));
             }
-          } catch {
-            /* 跳过坏帧 */
           }
-        };
-        es.onerror = () => {
-          es?.close();
-          es = null;
-          if (stopped) return;
-          retry = Math.min(retry + 1, 5);
-          setTimeout(open, 1000 * 2 ** retry);
-        };
-        es.onopen = () => {
-          retry = 0;
-        };
-        return;
-      } catch {
-        if (stopped) return;
-        retry = Math.min(retry + 1, 5);
-        await new Promise((r) => setTimeout(r, 1000 * 2 ** retry));
-      }
+        }
+      } catch { /* reconnect unless unmounted */ }
+      if (signal.aborted) return;
+      retry = Math.min(retry + 1, 5);
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** retry));
     }
-  };
+  }
   void open();
-
-  return () => {
-    stopped = true;
-    es?.close();
-  };
+  return () => controller.abort();
 }
 
 /** 视图侧监听窗口事件的便捷 hook 依赖: 事件类型过滤 */

@@ -10,6 +10,8 @@ type Frame = { seq: number; kind: string; data: { delta?: string; name?: string;
 function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
   const { agentId, sessionId } = route;
   const [history, setHistory] = useState<SessionHistory>();
+  const pendingText = useRef("");
+  const [submitted, setSubmitted] = useState("");
   const [live, setLive] = useState("");
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState("");
@@ -51,6 +53,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
           setLive("");
         } else if (e.kind === "turn_end") {
           running = false;
+          setSubmitted("");
           setBusy(false);
           setLive("");
           if (!replay) {
@@ -82,6 +85,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
           setBusy(running || result.busy);
         }
         if (id === "submit") {
+          if (result.accepted === "immediate" || result.accepted === "interrupt") setSubmitted(pendingText.current);
           setDraft("");
           if (result.delivered) setNotice("已向所选渠道投递文本");
           else if (result.accepted !== "command") setNotice(result.position ? "排队位置 " + result.position : "已提交");
@@ -105,19 +109,24 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
     const ws = socket.current;
     if (!ready || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (method === "desktop.deliver" && (!row?.deliverable ||
-        !confirm("直接发送以下文本至 " + row.channelInstanceId + " / " + row.peerId + "？\n\n" + draft))) return;
+        !confirm("直接发送以下文本至 " + [row.channelInstanceId, row.peerId, row.senderId, row.threadId].filter(Boolean).join(" / ") + "？\n\n" + draft))) return;
     const cancel = method === "session.cancel";
     if (!cancel && (pending || !draft.trim())) return;
     setNotice("");
+    pendingText.current = draft;
     setPending(!cancel);
     ws.send(JSON.stringify({ id: cancel ? "cancel" : "submit", method,
       params: { agentId, sessionId, mode, message: cancel ? undefined : draft, conversationId: row && String(row.conversationId) } }));
   }
   return <section className="chat" style={{ minWidth: 0, height: "78vh" }}>
-    <div className="chat__bar"><strong>{row ? row.channelInstanceId + " / " + row.peerId : "本地会话"}</strong>
+    <div className="chat__bar"><strong>{row ? [row.channelInstanceId, row.peerId, row.senderId, row.threadId].filter(Boolean).join(" / ") : "本地会话"}</strong>
       <span>{!ready ? "正在连接…" : busy ? "● 运行中" : "已连接"} · 排队 {queued}</span></div>
     <div className="chat__log" ref={log}>
-      {history && <Timeline history={history} />}
+      {!!history?.messages.length && <Timeline history={history} />}
+      {submitted && <div className="timeline__row timeline__row--user">
+        <span className="timeline__who">工作台</span>
+        <div className="timeline__bubble timeline__bubble--user">{submitted}</div>
+      </div>}
       {busy && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{live || "思考中…"}</div>}
     </div>
     <div style={{ padding: 12, overflowWrap: "anywhere" }}>
@@ -140,16 +149,26 @@ export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
   const agents = useAsync(() => api.listAgents(), []);
   const sessions = useAsync(() => api.listSessions(), []);
   const [query, setQuery] = useState("");
+  const [health, setHealth] = useState<Record<string, boolean>>({});
   const [choice, setChoice] = useState<Route>();
   useEffect(() => {
     const interval = setInterval(() => sessions.reload(), 5000);
-    return () => clearInterval(interval);
+    const update = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail.type === "channel.health") setHealth(old => ({ ...old, [detail.channelId]: detail.ok }));
+      if (detail.type === "chat.turn" || detail.type === "channel.status") sessions.reload();
+    };
+    window.addEventListener("bot:event", update);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("bot:event", update);
+    };
   }, []);
   const rows = sessions.data ?? [];
   const selected = choice ?? rows.find(r => "conversation=" + r.conversationId === initialAgentId);
   const row = rows.find(r => r.agentId === selected?.agentId && r.sessionId === selected?.sessionId);
   return <div className="page" style={{ maxWidth: 1500 }}>
-    <h1 className="page__title">会话工作台</h1>
+    <h1 className="page__title" style={{ marginBottom: 16 }}>会话工作台</h1>
     <div className="sessions-layout">
       <aside className="sessions-list">
         <input className="input" placeholder="筛选渠道或会话" value={query} onChange={e => setQuery(e.target.value)} />
@@ -159,7 +178,7 @@ export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
           {rows.filter(r => r.agentId === agent.id && r.sessionId && r.sessionId.toLowerCase().includes(query.toLowerCase())).map(r =>
             <button key={r.conversationId} className={"session-row" + (row === r ? " is-active" : "")} onClick={() => setChoice({ agentId: r.agentId, sessionId: r.sessionId! })}>
               <span className="session-row__main"><span className="session-row__peer">{r.peerId} {r.senderId && "· " + r.senderId} {r.threadId && " · 话题 " + r.threadId}</span>
-                <span className="session-row__meta">{r.channelInstanceId} {r.online && "· 已加载"} {r.busy && "· 运行中"}</span></span>
+                <span className="session-row__meta">{r.channelInstanceId} {r.online ? (health[r.channelInstanceId] === undefined ? "· 已加载" : health[r.channelInstanceId] ? "· 在线" : "· 异常") : r.deliverable ? "· 离线" : ""} {r.busy && "· 运行中"}</span></span>
             </button>)}
         </div>)}
         {agents.error || sessions.error}
