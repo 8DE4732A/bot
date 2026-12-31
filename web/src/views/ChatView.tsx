@@ -1,313 +1,170 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { api, authToken } from "../api";
+import { useAsync } from "../components/ui";
+import type { SessionHistory, SessionRow } from "../types";
+import { Timeline } from "./SessionsView";
 
-import { api, chatStream, isGatewayEvent } from "../api";
-import { Icon, useAsync, useToast } from "../components/ui";
-import type { Agent, ChatChunk } from "../types";
+type Route = { agentId: string; sessionId: string };
+type Frame = { seq: number; kind: string; data: { delta?: string; name?: string; status?: string; text?: string; error?: string } };
 
-interface ToolTrace {
-  name: string;
-  status: string;
-}
+function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
+  const { agentId, sessionId } = route;
+  const [history, setHistory] = useState<SessionHistory>();
+  const [live, setLive] = useState("");
+  const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState("");
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [queued, setQueued] = useState(0);
+  const [pending, setPending] = useState(false);
+  const socket = useRef<WebSocket | null>(null);
+  const log = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let stopped = false, revision = 0, timer = 0;
+    async function refresh() {
+      const version = ++revision;
+      try {
+        const found = await api.findSession(agentId, sessionId);
+        const snapshot = found && await api.sessionHistory(String(found.conversationId));
+        if (!stopped && version === revision) setHistory(snapshot ?? undefined);
+      } catch {
+        if (!stopped) setNotice("历史同步失败");
+      }
+    }
+    async function connect() {
+      const token = await authToken();
+      if (stopped) return;
+      const url = new URL("/api/gateway/ws", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(url, token ? ["bot.v1", token] : []);
+      socket.current = ws;
+      let seq = 0, running = false;
+      const rpc = (method: string) => ws.send(JSON.stringify({ id: method, method, params: { agentId, sessionId } }));
+      ws.onopen = () => rpc("session.attach");
+      function accept(e: Frame, replay: boolean) {
+        if (e.seq && e.seq <= seq) return;
+        if (e.seq) seq = e.seq;
+        if (e.kind === "turn_start") {
+          running = true;
+          setBusy(true);
+          setLive("");
+        } else if (e.kind === "turn_end") {
+          running = false;
+          setBusy(false);
+          setLive("");
+          if (!replay) {
+            if (e.data.error) setNotice("本轮失败，请检查运行状态");
+            void refresh();
+            rpc("session.status");
+          }
+        } else if (e.kind === "delta" && running) setLive(t => t + e.data.delta);
+        else if (e.kind === "tool" && running) setLive(t => t + "\n⚙ " + e.data.name + " · " + e.data.status + "\n");
+        else if (!replay && e.kind === "platform" && e.data.text) setNotice(e.data.text);
+      }
+      ws.onmessage = ({ data }) => {
+        if (stopped) return;
+        const { id, method, params, result, error } = JSON.parse(data);
+        if (id === "submit") setPending(false);
+        if (error) return setNotice(String(error));
+        if (method === "event") accept(params, false);
+        if (id === "session.attach") {
+          setLive("");
+          for (const e of result.events) accept(e, true);
+          if (result.truncated && running) setNotice("实时片段不完整，结束后同步历史");
+          void refresh();
+          rpc("session.status");
+          setReady(true);
+        }
+        if (id === "session.status") {
+          setQueued(result.queued);
+          setBusy(result.busy);
+        }
+        if (id === "submit") {
+          setDraft("");
+          if (result.delivered) setNotice("已向所选渠道投递文本");
+          else if (result.accepted !== "command") setNotice(result.position ? "排队位置 " + result.position : "已提交");
+          rpc("session.status");
+        }
+      };
+      ws.onclose = () => {
+        if (stopped) return;
+        setReady(false);
+        setPending(false);
+        setNotice("连接中断，请核对历史后再重试。不会自动重发");
+        timer = window.setTimeout(connect, 1800);
+      };
+    }
+    void connect();
+    return () => { stopped = true; clearTimeout(timer); socket.current?.close(); };
+  }, [agentId, sessionId]);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [live, history]);
 
-interface MsgItem {
-  role: "user" | "agent";
-  text: string;
-  tools: ToolTrace[];
-  error?: boolean;
-  streaming?: boolean;
-}
-
-interface UsageInfo {
-  contextTokens: number;
-  contextWindow: number;
-  input: number;
-  output: number;
-  costTotal: number;
-  durationMs: number;
-  cacheHitRate?: number;
-}
-
-/** 消息行: memo 化, 流式期间只有最后一条变化时才重渲染它自己 */
-const MsgRow = memo(function MsgRow({ m, agentName }: { m: MsgItem; agentName: string }) {
-  return (
-    <div className={`msg msg--${m.role}`}>
-      <div className="msg__who">{m.role === "user" ? "我" : agentName.slice(0, 2)}</div>
-      <div className="msg__col">
-        {m.tools.map((t, j) => (
-          <span key={j} className="tool-line">
-            {t.status !== "done" && t.status !== "success" ? (
-              <span className="t-spin" />
-            ) : (
-              <Icon name="check" size={10} />
-            )}
-            {t.name} · {t.status}
-          </span>
-        ))}
-        {m.text ? (
-          <div className={`msg__text${m.error ? " is-error" : ""}`}>{m.text}</div>
-        ) : m.streaming ? (
-          <div className="msg__text" style={{ color: "var(--ink-3)" }}>
-            思考中…
-          </div>
-        ) : null}
-        {m.streaming && m.text ? (
-          <span className="dot" style={{ alignSelf: "flex-start" }} />
-        ) : null}
+  function send(method = "prompt.submit", mode = "queue") {
+    const ws = socket.current;
+    if (!ready || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (method === "desktop.deliver" && (!row?.deliverable ||
+        !confirm("直接发送以下文本至 " + row.channelInstanceId + " / " + row.peerId + "？\n\n" + draft))) return;
+    const cancel = method === "session.cancel";
+    if (!cancel && (pending || !draft.trim())) return;
+    setNotice("");
+    setPending(!cancel);
+    ws.send(JSON.stringify({ id: cancel ? "cancel" : "submit", method,
+      params: { agentId, sessionId, mode, message: cancel ? undefined : draft, conversationId: row && String(row.conversationId) } }));
+  }
+  return <section className="chat" style={{ minWidth: 0, height: "78vh" }}>
+    <div className="chat__bar"><strong>{row ? row.channelInstanceId + " / " + row.peerId : "本地会话"}</strong>
+      <span>{!ready ? "正在连接…" : busy ? "● 运行中" : "已连接"} · 排队 {queued}</span></div>
+    <div className="chat__log" ref={log}>
+      {history && <Timeline history={history} />}
+      {busy && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{live || "思考中…"}</div>}
+    </div>
+    <div style={{ padding: 12, overflowWrap: "anywhere" }}>
+      <div role="status">{notice}</div>
+      <small>默认不回发 IM。共享会话的后续回答可引用历史，私密内容请新建本地会话。</small>
+      <textarea className="input" rows={3} style={{ width: "100%" }} placeholder="输入消息，⌘ / Ctrl + Enter 提交"
+        disabled={pending} value={draft} onChange={e => setDraft(e.target.value)}
+        onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }} />
+      <div className="chips">
+        <button className="btn btn--primary" disabled={!ready || pending || !draft.trim()} onClick={() => send()}>{busy ? "排队" : "提交给 Agent"}</button>
+        {busy && <button className="btn btn--secondary" disabled={!draft.trim()} onClick={() => send("prompt.submit", "interrupt")}>打断并提交</button>}
+        {(busy || queued > 0) && <button className="btn btn--danger" onClick={() => send("session.cancel")}>停止并清队列</button>}
+        {row?.deliverable && row.online && <button className="btn btn--secondary" disabled={!ready || pending || !draft.trim()} onClick={() => send("desktop.deliver")}>直接发送至原 IM…</button>}
       </div>
     </div>
-  );
-});
+  </section>;
+}
 
 export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
-  const agentsQ = useAsync(() => api.listAgents(), []);
-  const toast = useToast();
-  const agents = agentsQ.data ?? [];
-
-  const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
-  const [messages, setMessages] = useState<MsgItem[]>([]);
-  const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
-  const [usage, setUsage] = useState<UsageInfo | null>(null);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
-  const logRef = useRef<HTMLDivElement>(null);
-
-  // 初始选中: 路由参数 > 默认 Agent
+  const agents = useAsync(() => api.listAgents(), []);
+  const sessions = useAsync(() => api.listSessions(), []);
+  const [query, setQuery] = useState("");
+  const [choice, setChoice] = useState<Route>();
   useEffect(() => {
-    if (agents.length > 0 && !agents.some((a) => a.id === agentId)) {
-      setAgentId(initialAgentId && agents.some((a) => a.id === initialAgentId) ? initialAgentId : agents[0].id);
-    }
-  }, [agents, agentId, initialAgentId]);
-
-  // 切换 Agent: 清空本地视图并加载历史快照 (只读 conversation view,
-  // 刷新不再丢上下文——四期 §6.2 #2)
-  useEffect(() => {
-    setMessages([]);
-    setUsage(null);
-    setHistoryLoaded(false);
-    if (!agentId) return;
-    let alive = true;
-    (async () => {
-      try {
-        // 显式会话查找 (R1 评审 B6/B14: 后端按哨兵行/真实渠道行同一语义查,
-        // 前端不再猜 peerId 字符串——旧写法 peerId 恒不匹配, 历史从未加载过)
-        const row = await api.findSession(agentId, `web-playground:${agentId}`);
-        if (!alive) return;
-        if (row) {
-          const hist = await api.sessionHistory(row.conversationId);
-          if (!alive) return;
-          if (hist.messages.length > 0) {
-            setMessages(
-              hist.messages.slice(-40).map((m) => ({
-                role: m.role === "user" ? ("user" as const) : ("agent" as const),
-                text: m.text,
-                tools: [],
-              })),
-            );
-          }
-        }
-      } catch {
-        /* 历史加载失败不阻断输入 */
-      } finally {
-        if (alive) setHistoryLoaded(true);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [agentId]);
-
-  useEffect(() => {
-    logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [messages]);
-
-  const agent: Agent | undefined = agents.find((a) => a.id === agentId);
-  const agentName = agent?.name ?? "AI";
-
-  /** 不可变地更新最后一条 agent 消息 */
-  const updateLastAgentMsg = (fn: (m: MsgItem) => void) =>
-    setMessages((cur) => {
-      const last = cur[cur.length - 1];
-      if (last?.role !== "agent") return cur;
-      const copy: MsgItem = { ...last, tools: [...last.tools] };
-      fn(copy);
-      return [...cur.slice(0, -1), copy];
-    });
-
-  const send = async () => {
-    const text = input.trim();
-    if (!text || !agentId || sending) return;
-    setInput("");
-    setSending(true);
-    setMessages((cur) => [
-      ...cur,
-      { role: "user", text, tools: [] },
-      { role: "agent", text: "", tools: [], streaming: true },
-    ]);
-
-    try {
-      // sessionId 不传, 由后端统一为 web-playground:<agentId> (与重置一致)
-      await chatStream(agentId, undefined, text, (chunk: ChatChunk) => {
-        if (chunk.usage) setUsage(chunk.usage);
-        // /agent <id> 视图切换 (R2 评审 B7: 切换下一条消息的发送目标);
-        // 同帧 delta 仍入气泡 (R3 评审 M-1: 切换命令的回复文本要显示)
-        if (chunk.data?.switchTo) {
-          setAgentId(chunk.data.switchTo);
-        }
-        updateLastAgentMsg((m) => {
-          if (chunk.delta) m.text += chunk.delta;
-          if (chunk.toolCall) {
-            const t = chunk.toolCall;
-            const existing = m.tools.findIndex((x) => x.name === t.name);
-            if (existing >= 0) m.tools[existing] = { name: t.name, status: t.status };
-            else m.tools.push({ name: t.name, status: t.status });
-          }
-          if (chunk.error) {
-            m.error = true;
-            m.text += chunk.error;
-          }
-        });
-      });
-      updateLastAgentMsg((m) => {
-        m.streaming = false;
-        if (!m.text) m.text = "（无返回内容）";
-      });
-    } catch (e) {
-      updateLastAgentMsg((m) => {
-        m.streaming = false;
-        m.error = true;
-        m.text = `请求失败: ${(e as Error).message}`;
-      });
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const reset = async () => {
-    if (!agentId) return;
-    try {
-      await api.resetChat(agentId, `web-playground:${agentId}`);
-      setMessages([]);
-      setUsage(null);
-      toast("会话上下文已重置");
-    } catch (e) {
-      toast(`重置失败: ${(e as Error).message}`, "risk");
-    }
-  };
-
-  /** 显式取消生成 (四期 §4.1: 取消是显式动作, 断开连接不再中止生成) */
-  const cancel = async () => {
-    if (!agentId || !sending) return;
-    try {
-      await api.cancelChat(agentId, `web-playground:${agentId}`);
-    } catch {
-      /* cancel 竞态可容忍: 流结束由 chatStream 兜底 */
-    }
-  };
-
-  return (
-    <div className="page" style={{ maxWidth: 900 }}>
-      <div className="page__head">
-        <div>
-          <div className="eyebrow">Playground</div>
-          <h1 className="page__title">对话调试</h1>
-          <p className="page__desc">
-            向任意 Agent 发起对话，实时查看流式输出与工具调用轨迹。消息经由与正式渠道相同的沙盒执行链路。
-          </p>
-        </div>
-        <div className="page__actions">
-          {sending && (
-            <button className="btn btn--danger btn--sm" onClick={cancel}>
-              <Icon name="x" size={13} /> 取消生成
-            </button>
-          )}
-          <button className="btn btn--secondary" onClick={reset} disabled={!agentId}>
-            <Icon name="refresh" size={13} /> 重置会话
-          </button>
-        </div>
-      </div>
-
-      <div className="chat">
-        <div className="chat__bar">
-          <div className="chat__bar-left">
-            <span className="meta-label">目标 Agent</span>
-            <select
-              className="select"
-              style={{ width: 240, padding: "4px 8px" }}
-              value={agentId}
-              onChange={(e) => setAgentId(e.target.value)}
-            >
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({a.id})
-                </option>
-              ))}
-            </select>
-          </div>
-          {agent ? (
-            <div className="chips">
-              <span className="mono mono--plain">{agent.model.provider}</span>
-              <span className="mono">{agent.model.modelId}</span>
-              <span className="mono mono--plain">
-                {agent.sandbox.enabled ? "sandbox:on" : "sandbox:off"}
-              </span>
-              {usage ? (
-                <>
-                  <span className="mono mono--plain" title={`上下文 ${usage.contextTokens} tokens`}>
-                    ctx:{" "}
-                    {usage.contextWindow > 0
-                      ? `${Math.min(100, Math.round((usage.contextTokens / usage.contextWindow) * 100))}%`
-                      : `${usage.contextTokens} tok`}
-                  </span>
-                  <span className="mono mono--plain" title={`↑${usage.input} ↓${usage.output} · 缓存命中 ${usage.cacheHitRate?.toFixed(0) ?? "—"}%`}>
-                    ↑{usage.input} ↓{usage.output}
-                  </span>
-                  <span className="mono mono--plain" title={`本轮 ${(usage.durationMs / 1000).toFixed(1)}s`}>
-                    ${usage.costTotal.toFixed(4)}
-                  </span>
-                </>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="chat__log" ref={logRef}>
-          {messages.length === 0 ? (
-            <div style={{ margin: "auto", textAlign: "center", color: "var(--ink-3)" }}>
-              <div className="empty__mark" style={{ marginBottom: 8 }}>
-                READY
-              </div>
-              {historyLoaded
-                ? `输入消息开始调试${agent ? `「${agent.name}」` : ""}。`
-                : "正在加载会话历史…"}
-              <br />
-              工具调用（沙盒命令执行、网页检索等）会以轨迹行实时显示。
-            </div>
-          ) : (
-            messages.map((m, i) => (
-              <MsgRow key={i} m={m} agentName={agentName} />
-            ))
-          )}
-        </div>
-
-        <div className="chat__input">
-          <textarea
-            value={input}
-            placeholder="输入消息…"
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            disabled={!agentId}
-          />
-          <span className="chat__hint">Enter 发送 · Shift+Enter 换行</span>
-          <button className="btn btn--primary" onClick={send} disabled={!input.trim() || sending}>
-            <Icon name="send" size={13} /> 发送
-          </button>
-        </div>
-      </div>
+    const interval = setInterval(() => sessions.reload(), 5000);
+    return () => clearInterval(interval);
+  }, []);
+  const rows = sessions.data ?? [];
+  const selected = choice ?? rows.find(r => "conversation=" + r.conversationId === initialAgentId);
+  const row = rows.find(r => r.agentId === selected?.agentId && r.sessionId === selected?.sessionId);
+  return <div className="page" style={{ maxWidth: 1500 }}>
+    <h1 className="page__title">会话工作台</h1>
+    <div className="sessions-layout">
+      <aside className="sessions-list">
+        <input className="input" placeholder="筛选渠道或会话" value={query} onChange={e => setQuery(e.target.value)} />
+        {agents.data?.map(agent => <div key={agent.id}>
+          <div className="chat__bar"><strong>{agent.name}</strong>
+            <button className="btn btn--secondary btn--sm" onClick={() => setChoice({ agentId: agent.id, sessionId: "local:" + crypto.randomUUID() })}>＋ 本地</button></div>
+          {rows.filter(r => r.agentId === agent.id && r.sessionId && r.sessionId.toLowerCase().includes(query.toLowerCase())).map(r =>
+            <button key={r.conversationId} className={"session-row" + (row === r ? " is-active" : "")} onClick={() => setChoice({ agentId: r.agentId, sessionId: r.sessionId! })}>
+              <span className="session-row__main"><span className="session-row__peer">{r.peerId}</span>
+                <span className="session-row__meta">{r.channelInstanceId} {r.online && "· 已加载"} {r.busy && "· 运行中"}</span></span>
+            </button>)}
+        </div>)}
+        {agents.error || sessions.error}
+      </aside>
+      {selected?.sessionId ? <Conversation key={JSON.stringify([selected.agentId, selected.sessionId])}
+        route={{ agentId: selected.agentId, sessionId: selected.sessionId }} row={row} /> :
+        <div className="sessions-detail">选择已有会话，或在 Agent 旁新建本地会话。</div>}
     </div>
-  );
+  </div>;
 }

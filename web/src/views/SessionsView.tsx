@@ -1,3 +1,4 @@
+import Markdown from "react-markdown";
 import { useEffect, useRef, useState } from "react";
 
 import { api, isGatewayEvent } from "../api";
@@ -27,7 +28,7 @@ function fmtPeer(peerId: string): string {
   return peerId.length > 28 ? `${peerId.slice(0, 25)}…` : peerId;
 }
 
-function Timeline({ history }: { history: SessionHistory }) {
+export function Timeline({ history }: { history: SessionHistory }) {
   if (history.messages.length === 0) {
     return (
       <div style={{ color: "var(--ink-3)", padding: "24px 0", textAlign: "center" }}>
@@ -60,7 +61,7 @@ function Timeline({ history }: { history: SessionHistory }) {
           return (
             <div key={i} className="timeline__row timeline__row--agent">
               <span className="timeline__who">Agent</span>
-              <div className="timeline__bubble timeline__bubble--agent">{m.text}</div>
+              <div className="timeline__bubble timeline__bubble--agent"><Markdown skipHtml disallowedElements={["a", "img"]} unwrapDisallowed>{m.text}</Markdown></div>
             </div>
           );
         }
@@ -239,6 +240,7 @@ export function SessionsView() {
                   </span>
                   <span className="field__hint">
                     conversation #{selected.conversationId} · agent {selected.agentId}
+                    {selected.sessionId && <a className="btn btn--secondary" href={"#/chat/" + encodeURIComponent("conversation=" + selected.conversationId)}>继续对话</a>}
                   </span>
                 </div>
                 {historyLoading ? (

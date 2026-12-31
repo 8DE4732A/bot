@@ -49,7 +49,7 @@ async function resErrorMessage(res: Response): Promise<string> {
  * 惰性解析一次, 之后全部请求统一附 header。
  */
 let cachedToken: string | null | undefined;
-async function authToken(): Promise<string> {
+export async function authToken(): Promise<string> {
   if (cachedToken !== undefined) return cachedToken ?? "";
   const injected = (window as any).__BOT_TOKEN__;
   if (typeof injected === "string" && injected) {

@@ -35,6 +35,7 @@
     "ink": "^8.0.0",
     "qrcode": "^1.5.4",
     "react-devtools-core": "file:./vendor/react-devtools-core-stub",
+    "react-markdown": "10.1.0",
     "ws": "^8.22.0",
     "yaml": "^2.9.1"
   },

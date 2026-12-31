@@ -34,7 +34,7 @@ const VIEWS: ViewDef[] = [
   { view: "tasks", label: "定时任务", icon: "clock", render: () => <ScheduledTasksView /> },
   { view: "sessions", label: "会话浏览", icon: "layers", render: () => <SessionsView /> },
   { view: "context", label: "上下文", icon: "layers", render: () => <ContextView /> },
-  { view: "chat", label: "对话调试", icon: "message", render: ({ agentId }) => <ChatView initialAgentId={agentId} /> },
+  { view: "chat", label: "会话工作台", icon: "message", render: ({ agentId }) => <ChatView initialAgentId={agentId} /> },
   { view: "audit", label: "审计日志", icon: "shield", render: () => <AuditView /> },
 ];
 
@@ -42,7 +42,7 @@ const GROUPS: Record<string, string> = {
   overview: "工作台",
   agents: "资源配置",
   tasks: "运行管理",
-  chat: "调试与审计",
+  chat: "对话与审计",
 };
 
 const VIEW_IDS = new Set(VIEWS.map((v) => v.view));
