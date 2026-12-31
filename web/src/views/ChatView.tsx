@@ -2,18 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { api, authToken } from "../api";
 import { useAsync } from "../components/ui";
 import type { SessionHistory, SessionRow } from "../types";
+import { DesktopWorkspace, readTab, saveTab } from "./DesktopWorkspace";
 import { Timeline } from "./SessionsView";
 
 type Route = { agentId: string; sessionId: string };
 type Frame = { seq: number; kind: string; data: { delta?: string; name?: string; status?: string; source?: string; text?: string; error?: string } };
 
-function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
+function Conversation({ route, row, draftKey, visible }: { route: Route; row?: SessionRow; draftKey?: string; visible?: boolean }) {
   const { agentId, sessionId } = route;
   const [history, setHistory] = useState<SessionHistory>();
   const pendingText = useRef("");
   const [submitted, setSubmitted] = useState("");
   const [live, setLive] = useState("");
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftText] = useState(() => draftKey ? readTab<string>(draftKey, "") : "");
+  function setDraft(value: string) {
+    setDraftText(value);
+    if (draftKey) saveTab(draftKey, value || undefined);
+  }
   const [notice, setNotice] = useState("");
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,7 +54,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
         if (e.kind === "turn_start") {
           running = true;
           setBusy(true);
-          if (e.data.source) setNotice("本轮来源 · " + e.data.source);
+          if (e.data.source) setNotice("本轮来源 · " + (e.data.source === "desktop" ? "工作台" : e.data.source));
           setLive("");
         } else if (e.kind === "turn_end") {
           running = false;
@@ -62,7 +67,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
             rpc("session.status");
           }
         } else if (e.kind === "delta" && running) setLive(t => t + e.data.delta);
-        else if (e.kind === "tool" && running) setLive(t => t + "\n⚙ " + e.data.name + " · " + e.data.status + "\n");
+        else if (e.kind === "tool" && running) setLive(t => t + "\n⚙ " + e.data.name + " · " + (e.data.status === "running" ? "执行中" : e.data.status === "done" ? "完成" : e.data.status) + "\n");
         else if (!replay && e.kind === "platform" && e.data.text) setNotice(e.data.text);
       }
       ws.onmessage = ({ data }) => {
@@ -103,7 +108,7 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
     void connect();
     return () => { stopped = true; clearTimeout(timer); socket.current?.close(); };
   }, [agentId, sessionId]);
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [live, history]);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [live, history, visible]);
 
   function send(method = "prompt.submit", mode = "queue") {
     const ws = socket.current;
@@ -118,10 +123,12 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
     ws.send(JSON.stringify({ id: cancel ? "cancel" : "submit", method,
       params: { agentId, sessionId, mode, message: cancel ? undefined : draft, conversationId: row && String(row.conversationId) } }));
   }
-  return <section className="chat" style={{ minWidth: 0, height: "78vh" }}>
-    <div className="chat__bar"><strong>{row ? [row.channelInstanceId, row.peerId, row.senderId, row.threadId].filter(Boolean).join(" / ") : "本地会话"}</strong>
+  return <section className="chat" style={draftKey ? undefined : { minWidth: 0, height: "78vh" }}>
+    <div className="chat__bar"><strong>{sessionId.startsWith("local:") ? "本地会话 · " + sessionId.slice(6, 12) : row ? [row.channelInstanceId, row.peerId, row.senderId, row.threadId].filter(Boolean).join(" / ") : "本地会话"}</strong>
       <span>{!ready ? "正在连接…" : busy ? "● 运行中" : "已连接"} · 排队 {queued}</span></div>
     <div className="chat__log" ref={log}>
+      {draftKey && !history?.messages.length && !busy && !submitted &&
+        <div className="desk-welcome"><strong>今天想聊什么？</strong><span>⌘ / Ctrl + Enter 发送</span></div>}
       {!!history?.messages.length && <Timeline history={history} />}
       {submitted && <div className="timeline__row timeline__row--user">
         <span className="timeline__who">工作台</span>
@@ -129,9 +136,9 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
       </div>}
       {busy && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{live || "思考中…"}</div>}
     </div>
-    <div style={{ padding: 12, overflowWrap: "anywhere" }}>
+    <div className="desk-compose" style={{ padding: 12, overflowWrap: "anywhere" }}>
       <div role="status">{notice}</div>
-      <small>默认不回发 IM。共享会话的后续回答可引用历史，私密内容请新建本地会话。</small>
+      {(!draftKey || !sessionId.startsWith("local:")) && <small>默认不回发 IM。后续回答可能引用历史，私密内容请新建本地会话。</small>}
       <textarea className="input" rows={3} style={{ width: "100%" }} placeholder="输入消息，⌘ / Ctrl + Enter 提交"
         disabled={pending} value={draft} onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }} />
@@ -145,7 +152,9 @@ function Conversation({ route, row }: { route: Route; row?: SessionRow }) {
   </section>;
 }
 
-export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
+export function ChatView({ initialAgentId, workspace, visible, connected }: {
+  initialAgentId?: string; workspace?: string; visible?: boolean; connected?: boolean;
+}) {
   const agents = useAsync(() => api.listAgents(), []);
   const sessions = useAsync(() => api.listSessions(), []);
   const [query, setQuery] = useState("");
@@ -165,6 +174,14 @@ export function ChatView({ initialAgentId }: { initialAgentId?: string }) {
     };
   }, []);
   const rows = sessions.data ?? [];
+  const previousVisible = useRef(visible);
+  useEffect(() => {
+    if (workspace && visible && !previousVisible.current) agents.reload();
+    previousVisible.current = visible;
+  }, [workspace, visible]);
+  if (workspace) return <DesktopWorkspace workspace={workspace} agents={agents.data} rows={sessions.data}
+    error={agents.error || sessions.error} health={health} connected={connected} target={visible ? initialAgentId : undefined}
+    render={(route, row, key) => <Conversation key={key} route={route} row={row} draftKey={key} visible={visible} />} />;
   const selected = choice ?? rows.find(r => "conversation=" + r.conversationId === initialAgentId);
   const row = rows.find(r => r.agentId === selected?.agentId && r.sessionId === selected?.sessionId);
   return <div className="page" style={{ maxWidth: 1500 }}>

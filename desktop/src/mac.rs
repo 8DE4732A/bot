@@ -165,12 +165,13 @@ fn action(app: &AppHandle, id: &str) -> Option<()> {
     }
     let (_, status) = live?;
     let port = web_port(&status)?;
-    let url: tauri::Url = format!("http://127.0.0.1:{port}/#/chat").parse().ok()?;
+    let url: tauri::Url = format!("http://127.0.0.1:{port}/?desktop=1#/chat").parse().ok()?;
     if let Some(window) = app.get_webview_window("desk") {
         window.show().ok()?;
         window.set_focus().ok()?;
         if window.url().ok()?.origin() == url.origin() {
-            window.reload().ok()?;
+            // Keep the existing WebView, session attachment and draft alive.
+            window.eval("location.hash = '/chat'").ok()?;
             return Some(());
         }
         window.destroy().ok()?;

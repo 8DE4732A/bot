@@ -116,6 +116,8 @@ function useRuntime() {
   return { status, failed };
 }
 
+const desktop = new URLSearchParams(location.search).get("desktop") === "1";
+
 function Shell() {
   const route = useRoute();
   const activeItem = useRef<HTMLButtonElement>(null);
@@ -123,6 +125,9 @@ function Shell() {
     activeItem.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [route.view]);
   const { status, failed } = useRuntime();
+  // A failed health poll must not unmount an active stream or clear its draft.
+  const [workspace, setWorkspace] = useState<string>();
+  useEffect(() => { if (status?.cwd) setWorkspace(status.cwd); }, [status?.cwd]);
 
   // 全局 Gateway 事件流 (四期 §6.1): 单连接订阅, 事件以 window CustomEvent
   // 分发——各视图监听 "bot:event" 做静默刷新 (跳 spinner 保滚动位置)
@@ -132,8 +137,15 @@ function Shell() {
   const current = VIEWS.find((v) => v.view === route.view) ?? VIEWS[0];
 
   return (
-    <div className="app">
-      <aside className="sidebar">
+    <>
+    {desktop && <div hidden={route.view !== "chat"}>
+      {workspace ? <ChatView key={workspace} workspace={workspace} initialAgentId={route.agentId}
+        visible={route.view === "chat"} connected={!!status} /> :
+        <div className="desk-start">{failed ? "连接中断，正在重试…" : "正在连接工作区…"}</div>}
+    </div>}
+    {(!desktop || route.view !== "chat") && <div className="app">
+      {desktop && <button className="desk-return" aria-label="返回会话" onClick={() => goto("chat")}>← 返回会话</button>}
+      <aside className={desktop ? "sidebar desk-settings" : "sidebar"}>
         <div className="sidebar__brand">
           <div className="sidebar__logo" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -145,7 +157,7 @@ function Shell() {
         </div>
 
         <nav className="sidebar__nav" aria-label="主导航">
-          {VIEWS.map((item) => (
+          {VIEWS.filter(item => !desktop || item.view !== "chat").map((item) => (
             <Fragment key={item.view}>
               {GROUPS[item.view] && <div className="nav-group">{GROUPS[item.view]}</div>}
               <button
@@ -183,7 +195,8 @@ function Shell() {
       </aside>
 
       <main key={current.view} className="main">{current.render({ navigate: goto, agentId: route.agentId, status })}</main>
-    </div>
+    </div>}
+    </>
   );
 }
 

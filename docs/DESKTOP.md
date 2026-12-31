@@ -2,6 +2,16 @@
 
 ![进行中的模拟会话](workbench.png)
 
+## 会话首页
+
+Mac 窗口直接进入会话。左边按 Agent 分组，可搜索会话标识、渠道或 Agent，点「新建会话」选择 Agent。右边显示历史、实时回复和工具执行过程。窄窗口点左上角「会话列表」展开导航。
+
+左下角「设置」进入完整控制台。点「返回会话」回到原会话，打开设置不重建聊天连接。选择和草稿仅在当前 WebView 的 sessionStorage 中按工作目录、Agent 和会话隔离，发送确认后清除对应草稿。关闭窗口隐藏时可保留，完全退出后不保证恢复。浏览器默认仍打开管理概览。桌面入口为 `/?desktop=1#/chat`。
+
+[新建会话](workbench-new.png) · [控制台与返回入口](workbench-settings.png) · [窄窗口](workbench-narrow.png)
+
+升级时，若旧 Gateway 仍在运行，它会继续提供旧界面。请先等待任务结束，确认工作目录后通过旧版菜单停止对应后台，退出旧版，再用新版打开原工作目录。系统托管服务请通过原服务管理方式升级。无需复制或重置 .bot。
+
 ## 试用
 
 1. 从分支的 Desktop preview Actions 运行下载对应架构的 artifact。Apple Silicon 选 aarch64，Intel 选 x86_64。解压后使用 DMG 或 Bot.app.zip。预览包未经 Apple 公证，受管理的 Mac 可能禁止打开。请保留系统安全策略。
@@ -34,3 +44,5 @@ bash package-macos.sh
 预览包只使用 ad-hoc 签名，不含 Developer ID，未经 Apple 公证。脚本先签 Gateway，再签整个应用。从只读挂载的 DMG 复制应用，并解压 ZIP，分别检查两份副本的签名、架构和内容一致性。CI 在独立临时目录启动两份副本并验证桌面退出后后台仍响应。未模拟 Safari 下载隔离或 Gatekeeper 的最终决定。
 
 解开 Actions 外层压缩包，在包含 SHA256SUMS 的目录执行 `shasum -a 256 -c SHA256SUMS`。将应用复制到「应用程序」后执行 `codesign --verify --deep --strict --verbose=2 "/Applications/Bot Workbench.app"`。如果仍提示损坏或验证失败，停止运行并检查来源。仅在确认来源可信、完整性验证通过且系统提示无法验证开发者时，参阅 [Apple 的单个应用打开说明](https://support.apple.com/zh-cn/102445)。无需改变全局安全策略。
+
+浏览器回归可在构建后运行 `node scripts/workbench-browser.mjs`，需要 Chrome 或通过 CHROME_PATH 指定 Chromium。脚本在临时目录启动本地 Gateway，模型、历史和 IM 渠道使用模拟数据。
